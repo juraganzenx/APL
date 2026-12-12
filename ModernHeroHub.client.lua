@@ -1,10 +1,3 @@
---[[
-    MODERN HERO HUB
-    LocalScript untuk game yang memiliki struktur module/remote seperti script sumber.
-    Pasang sebagai LocalScript di StarterPlayerScripts atau jalankan di client yang mendukung
-    akses ke module UI game. Tombol menjalankan setiap fitur satu kali.
-]]
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
