@@ -1,0 +1,122 @@
+
+-- AUTO AWAKEN LOOP
+-- Legendary ke atas
+-- Tidak termasuk Secret
+-- Hanya hero yang belum awakened dan memenuhi syarat
+
+local RS = game:GetService("ReplicatedStorage")
+
+local UI = require(RS.Client.UI)
+local Defs = require(RS.Shared.Defs)
+
+local Evolve = RS.Remotes.Evolve
+
+local LOOP_DELAY = 5
+local RUNNING = true
+
+local function GetData()
+    if type(UI.Data) == "function" then
+        local ok, result = pcall(UI.Data)
+
+        if ok and type(result) == "table" then
+            return result
+        end
+    end
+
+    if type(UI.OnData) == "function" then
+        local ok, upvalues = pcall(function()
+            return debug.getupvalues(UI.OnData)
+        end)
+
+        if ok and type(upvalues) == "table" then
+            for _, value in pairs(upvalues) do
+                if type(value) == "table"
+                    and type(value.owned) == "table"
+                    and type(value.evo) == "table" then
+                    return value
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local function AutoAwaken()
+    local data = GetData()
+
+    if not data then
+        warn("[AUTO AWAKEN] Data tidak ditemukan!")
+        return
+    end
+
+    local candidates = {}
+
+    -- Cari hero yang siap awakening
+    for key in pairs(data.owned or {}) do
+        local char = Defs.Chars[key]
+
+        if char
+            and char.rarity >= 3
+            and not Defs.IsSecret(key)
+            and data.evo[key] ~= true then
+
+            local req = Defs.AwakenReq(key)
+            local canAwaken, reason = Defs.CanAwaken(data, key)
+
+            if req and canAwaken then
+                table.insert(candidates, key)
+            end
+        end
+    end
+
+    print("--------------------------------")
+    print("[AUTO AWAKEN] Hero siap:", #candidates)
+    print("--------------------------------")
+
+    local success = 0
+    local failed = 0
+
+    for _, key in ipairs(candidates) do
+        if not RUNNING then
+            break
+        end
+
+        print("[AWAKENING]", key)
+
+        local ok, result = pcall(function()
+            return Evolve:InvokeServer(key)
+        end)
+
+        if ok and type(result) == "table" and result.ok then
+            success += 1
+            print("[BERHASIL]", key)
+        else
+            failed += 1
+
+            local message = ok and type(result) == "table"
+                and (result.msg or "Ditolak server")
+                or tostring(result)
+
+            warn("[GAGAL]", key, message)
+        end
+
+        task.wait(0.5)
+    end
+
+    print("--------------------------------")
+    print("[AUTO AWAKEN] Putaran selesai")
+    print("Berhasil:", success)
+    print("Gagal:", failed)
+    print("--------------------------------")
+end
+
+-- LOOP UTAMA
+task.spawn(function()
+    while RUNNING do
+        AutoAwaken()
+
+        print("[AUTO AWAKEN] Menunggu", LOOP_DELAY, "detik...")
+        task.wait(LOOP_DELAY)
+    end
+end)
