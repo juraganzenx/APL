@@ -26,10 +26,8 @@ local LOOP_DELAY = 10
 
 -- HERO PRIORITY
 local PRIORITY_HERO = {
-    "light",
     "thunder",
-    "boar",
-    "scientist"
+    "boar"
 }
 
 local lastTeam = nil
