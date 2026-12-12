@@ -1,0 +1,105 @@
+
+-- AUTO UPGRADE EQUIPPED GEAR LOOP
+-- Hanya upgrade gear yang dipakai hero di team aktif.
+
+local RS = game:GetService("ReplicatedStorage")
+local GearRemote = RS.Remotes.Gear
+local UI = require(RS.Client.UI)
+
+local LOOP_DELAY = 5
+local RUNNING = true
+
+local function GetData()
+    if type(UI.Data) == "function" then
+        local ok, data = pcall(function()
+            return UI.Data()
+        end)
+
+        if ok and type(data) == "table" then
+            return data
+        end
+    end
+
+    if type(UI.OnData) == "function" then
+        local ok, upvalues = pcall(function()
+            return debug.getupvalues(UI.OnData)
+        end)
+
+        if ok and type(upvalues) == "table" then
+            for _, value in pairs(upvalues) do
+                if type(value) == "table"
+                    and type(value.team) == "table"
+                    and type(value.equip) == "table" then
+                    return value
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local function UpgradeEquippedGear()
+    local data = GetData()
+
+    if not data then
+        warn("[Auto Upgrade] Data tidak ditemukan!")
+        return
+    end
+
+    local usedGear = {}
+    local gearList = {}
+
+    -- Ambil gear hero di team aktif
+    for _, hero in ipairs(data.team or {}) do
+        local heroEquip = data.equip
+            and data.equip[hero]
+
+        if type(heroEquip) == "table" then
+            for slot = 1, 20 do
+                local gearId = heroEquip[slot]
+
+                if type(gearId) == "string"
+                    and gearId ~= ""
+                    and not usedGear[gearId] then
+
+                    usedGear[gearId] = true
+                    table.insert(gearList, gearId)
+                end
+            end
+        end
+    end
+
+    print("[Auto Upgrade] Gear ditemukan:", #gearList)
+
+    for _, gearId in ipairs(gearList) do
+        if not RUNNING then
+            break
+        end
+
+        local success, result = pcall(function()
+            return GearRemote:InvokeServer(
+                "upgrade",
+                gearId
+            )
+        end)
+
+        if success then
+            print("[Auto Upgrade] Upgrade:", gearId, result)
+        else
+            warn("[Auto Upgrade] Gagal:", gearId, result)
+        end
+
+        task.wait(0.5)
+    end
+end
+
+-- LOOP
+task.spawn(function()
+    while RUNNING do
+        UpgradeEquippedGear()
+
+        print("[Auto Upgrade] Menunggu", LOOP_DELAY, "detik...")
+        task.wait(LOOP_DELAY)
+    end
+end)
