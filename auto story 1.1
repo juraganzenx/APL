@@ -1,0 +1,126 @@
+
+-- AUTO STORY FARM UNTIL LEVEL 10
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+
+local Remotes = RS:WaitForChild("Remotes")
+local Setting = Remotes:WaitForChild("Setting")
+local Story = Remotes:WaitForChild("Story")
+
+local EXP_INTERVAL = 24
+local TARGET_LEVEL = 60
+local CHECK_DELAY = 0.3
+
+local RUNNING = true
+local busy = false
+
+-- GET PLAYER DATA
+local function GetData()
+    if type(UI.Data) == "function" then
+        local ok, result = pcall(UI.Data)
+        if ok and type(result) == "table" then
+            return result
+        end
+    end
+end
+
+-- FIND LEVEL AND EXP
+local function FindValue(tbl, names)
+    for k, v in pairs(tbl) do
+        local key = tostring(k):lower()
+
+        for _, name in ipairs(names) do
+            if key == name and type(v) == "number" then
+                return v
+            end
+        end
+    end
+
+    for _, v in pairs(tbl) do
+        if type(v) == "table" then
+            local result = FindValue(v, names)
+            if result ~= nil then
+                return result
+            end
+        end
+    end
+end
+
+local function GetStats()
+    local data = GetData()
+    if not data then return nil end
+
+    local level = FindValue(data, {
+        "level", "lvl"
+    })
+
+    local exp = FindValue(data, {
+        "exp", "xp", "experience"
+    })
+
+    return level, exp
+end
+
+-- START STORY
+local function StartStory()
+    if busy then return end
+    busy = true
+
+    print("[AUTO STORY] Starting story...")
+
+    local ok, result = pcall(function()
+        return Story:InvokeServer("start", 1, 1)
+    end)
+
+    print("[AUTO STORY] Result:", ok, result)
+
+    busy = false
+end
+
+-- MAIN
+local level, exp = GetStats()
+
+if not level or not exp then
+    warn("[AUTO STORY] Level / EXP not found. Check data keys.")
+    return
+end
+
+print("[AUTO STORY] Level:", level)
+print("[AUTO STORY] EXP:", exp)
+
+if level >= TARGET_LEVEL then
+    print("[AUTO STORY] Level target reached.")
+    return
+end
+
+Setting:FireServer("storyAuto", true)
+
+local lastExp = exp
+
+StartStory()
+
+while RUNNING do
+    task.wait(CHECK_DELAY)
+
+    local currentLevel, currentExp = GetStats()
+
+    if not currentLevel or not currentExp then
+        continue
+    end
+
+    if currentLevel >= TARGET_LEVEL then
+        print("[AUTO STORY] Level 10 reached. Stopping.")
+        RUNNING = false
+        break
+    end
+
+    if currentExp >= lastExp + EXP_INTERVAL then
+        print("[AUTO STORY] EXP increased:", lastExp, "->", currentExp)
+
+        lastExp = currentExp
+        StartStory()
+    end
+end
+
+print("[AUTO STORY] Loop stopped.")
