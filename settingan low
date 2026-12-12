@@ -1,4 +1,3 @@
-SD4SRG
 
 local Event = game:GetService("ReplicatedStorage").Remotes.Setting
 
