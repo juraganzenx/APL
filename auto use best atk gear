@@ -1,0 +1,399 @@
+
+--==================================================
+-- AUTO EQUIP GEAR - DPS OPTIMIZER LOOP
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+
+local Meta = require(RS.Shared.Meta)
+local UI = require(RS.Client.UI)
+local GearRemote = RS.Remotes.Gear
+
+local SLOT_COUNT = Meta.GearSlots
+
+local DELAY = 0.5
+local LOOP_DELAY = 10
+
+local running = true
+local totalEquipped = 0
+
+--==================================================
+-- GET GAME DATA
+--==================================================
+
+local function GetData()
+
+    if type(UI.Data) == "function" then
+        local success, result = pcall(UI.Data)
+
+        if success and type(result) == "table" then
+            return result
+        end
+    end
+
+    if type(UI.OnData) == "function"
+        and debug
+        and debug.getupvalues then
+
+        local success, values = pcall(
+            debug.getupvalues,
+            UI.OnData
+        )
+
+        if success then
+            for _, value in pairs(values) do
+                if type(value) == "table"
+                    and type(value.team) == "table"
+                    and type(value.gear) == "table"
+                    and type(value.equip) == "table" then
+
+                    return value
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+--==================================================
+-- DPS CALCULATION
+--==================================================
+
+local function GetStats(gear)
+
+    local s = gear and gear.s or {}
+
+    return {
+        atk = tonumber(s.atk) or 0,
+        sp = tonumber(s.sp) or 0,
+        critDmg = tonumber(s.critDmg) or 0
+    }
+end
+
+local function DPSScore(gear)
+
+    local s = GetStats(gear)
+
+    return s.atk * (1 + s.sp) * (1 + s.critDmg)
+end
+
+--==================================================
+-- MAIN OPTIMIZER
+--==================================================
+
+local function Optimize()
+
+    local data = GetData()
+
+    if not data then
+        warn("[AUTO GEAR] Data tidak ditemukan")
+        return false
+    end
+
+    if type(data.team) ~= "table"
+        or type(data.gear) ~= "table"
+        or type(data.equip) ~= "table" then
+
+        warn("[AUTO GEAR] Data tidak valid")
+        return false
+    end
+
+    --==============================================
+    -- ACTIVE TEAM
+    --==============================================
+
+    local team = {}
+    local teamSet = {}
+
+    for _, hero in ipairs(data.team) do
+
+        if not teamSet[hero] then
+            teamSet[hero] = true
+            table.insert(team, hero)
+        end
+    end
+
+    if #team == 0 then
+        warn("[AUTO GEAR] Team kosong")
+        return false
+    end
+
+    print("[AUTO GEAR] Active heroes:", #team)
+
+    --==============================================
+    -- UNEQUIP INACTIVE HEROES
+    --==============================================
+
+    for hero, slots in pairs(data.equip) do
+
+        if not teamSet[hero] then
+
+            for slot = 1, SLOT_COUNT do
+
+                local gearId = slots[slot]
+
+                if gearId and gearId ~= "" then
+
+                    print("[UNEQUIP INACTIVE]", hero, gearId)
+
+                    local success = pcall(function()
+                        return GearRemote:InvokeServer(
+                            "unequip",
+                            hero,
+                            slot
+                        )
+                    end)
+
+                    if not success then
+                        warn("[AUTO GEAR] Unequip gagal:", hero)
+                    end
+
+                    task.wait(DELAY)
+                end
+            end
+        end
+    end
+
+    task.wait(1)
+
+    --==============================================
+    -- REFRESH DATA
+    --==============================================
+
+    data = GetData()
+
+    if not data then
+        warn("[AUTO GEAR] Refresh gagal")
+        return false
+    end
+
+    --==============================================
+    -- BUILD ACTIVE GEAR MAP
+    --==============================================
+
+    local activeGear = {}
+
+    for _, hero in ipairs(team) do
+
+        activeGear[hero] = {}
+
+        local slots = data.equip[hero] or {}
+
+        for slot = 1, SLOT_COUNT do
+
+            local gearId = slots[slot]
+
+            if gearId and gearId ~= "" then
+                activeGear[hero][gearId] = true
+            end
+        end
+    end
+
+    --==============================================
+    -- FIND BEST GEAR
+    --==============================================
+
+    local plans = {}
+
+    for _, hero in ipairs(team) do
+
+        local equipped = data.equip[hero] or {}
+        local heroTypes = {}
+
+        for slot = 1, SLOT_COUNT do
+
+            local gearId = equipped[slot]
+            local gear = gearId and data.gear[gearId]
+
+            if gear then
+                heroTypes[gear.t] =
+                    (heroTypes[gear.t] or 0) + 1
+            end
+        end
+
+        print("[CHECK HERO]", hero)
+
+        for slot = 1, SLOT_COUNT do
+
+            local currentId = equipped[slot]
+
+            local currentGear = currentId
+                and currentId ~= ""
+                and data.gear[currentId]
+                or nil
+
+            if currentGear then
+                heroTypes[currentGear.t] =
+                    math.max(0, (heroTypes[currentGear.t] or 0) - 1)
+            end
+
+            local bestId
+            local bestGear
+            local bestScore = -math.huge
+
+            for gearId, gear in pairs(data.gear) do
+
+                local available = true
+
+                -- Jangan mengambil gear hero aktif lain
+                for _, otherHero in ipairs(team) do
+
+                    if otherHero ~= hero
+                        and activeGear[otherHero][gearId] then
+
+                        available = false
+                        break
+                    end
+                end
+
+                local typeAvailable =
+                    (heroTypes[gear.t] or 0) == 0
+
+                if available and typeAvailable then
+
+                    local valid
+
+                    if currentGear then
+                        valid = gear.t == currentGear.t
+                            and DPSScore(gear) > DPSScore(currentGear)
+                    else
+                        valid = true
+                    end
+
+                    if valid then
+
+                        local score = DPSScore(gear)
+
+                        if score > bestScore then
+                            bestScore = score
+                            bestId = gearId
+                            bestGear = gear
+                        end
+                    end
+                end
+            end
+
+            if bestId then
+
+                table.insert(plans, {
+                    hero = hero,
+                    slot = slot,
+                    gearId = bestId,
+                    oldId = currentId
+                })
+
+                heroTypes[bestGear.t] =
+                    (heroTypes[bestGear.t] or 0) + 1
+
+                activeGear[hero][bestId] = true
+
+                print(
+                    "[PLAN]",
+                    hero,
+                    "Slot:", slot,
+                    "New:", bestId,
+                    "DPS:", bestScore,
+                    "Old:", currentId or "EMPTY"
+                )
+
+            elseif currentGear then
+
+                heroTypes[currentGear.t] =
+                    (heroTypes[currentGear.t] or 0) + 1
+
+                print("[KEEP]", hero, currentId)
+            end
+        end
+    end
+
+    --==============================================
+    -- EXECUTE PLANS
+    --==============================================
+
+    print("[AUTO GEAR] Plans:", #plans)
+
+    for index, plan in ipairs(plans) do
+
+        print(
+            "[EXECUTE]",
+            index .. "/" .. #plans,
+            plan.hero,
+            plan.gearId
+        )
+
+        local canEquip = true
+
+        if plan.oldId and plan.oldId ~= "" then
+
+            local success = pcall(function()
+                return GearRemote:InvokeServer(
+                    "unequip",
+                    plan.hero,
+                    plan.slot
+                )
+            end)
+
+            if not success then
+                canEquip = false
+                warn("[UNEQUIP FAILED]", plan.oldId)
+            end
+
+            task.wait(DELAY)
+        end
+
+        if canEquip then
+
+            local success, result = pcall(function()
+                return GearRemote:InvokeServer(
+                    "equip",
+                    plan.hero,
+                    plan.slot,
+                    plan.gearId
+                )
+            end)
+
+            if success then
+                totalEquipped += 1
+                print("[EQUIPPED]", plan.gearId, result)
+            else
+                warn("[EQUIP FAILED]", plan.gearId, result)
+            end
+        end
+
+        task.wait(DELAY)
+    end
+
+    print("[AUTO GEAR] Optimization selesai")
+
+    return true
+end
+
+--==================================================
+-- LOOP
+--==================================================
+
+print("========== AUTO GEAR LOOP START ==========")
+
+while running do
+
+    print("\n========== NEW OPTIMIZATION ==========")
+
+    local success, result = pcall(Optimize)
+
+    if not success then
+        warn("[AUTO GEAR] ERROR:", result)
+        break
+    end
+
+    if not result then
+        warn("[AUTO GEAR] Optimizer berhenti")
+        break
+    end
+
+    print("[AUTO GEAR] Total equip:", totalEquipped)
+
+    task.wait(LOOP_DELAY)
+end
+
+print("========== AUTO GEAR LOOP STOP ==========")
