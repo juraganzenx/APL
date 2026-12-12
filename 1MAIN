@@ -10,6 +10,8 @@ local function Execute(url)
     end)
 end
 
+
+
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20awken%20hero%20yang%20di%20gunakan")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20quest")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20pick%20team%20rarity%20and%20atk")
@@ -18,3 +20,4 @@ Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20hero%20jadi%20%2B")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20use%20best%20atk%20gear")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/settingan%20low")
+Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20story%201.1")
