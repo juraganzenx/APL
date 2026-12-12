@@ -1,3 +1,4 @@
+
 local RS = game:GetService("ReplicatedStorage")
 
 local UI = require(RS.Client.UI)
@@ -23,11 +24,19 @@ local function getData()
     end
 
     if not data and type(UI.OnData) == "function" then
-        for _, value in pairs(debug.getupvalues(UI.OnData)) do
-            if type(value) == "table"
-                and type(value.owned) == "table" then
-                data = value
-                break
+        local getups = (debug and debug.getupvalues) or getupvalues
+
+        if getups then
+            local ok, ups = pcall(getups, UI.OnData)
+
+            if ok then
+                for _, value in pairs(ups) do
+                    if type(value) == "table"
+                        and type(value.owned) == "table" then
+                        data = value
+                        break
+                    end
+                end
             end
         end
     end
@@ -75,21 +84,31 @@ end
 
 print("========== AUTO SUMMON LOOP ==========")
 
+local cycle = 0
+local totalSummons = 0
+local totalFailed = 0
+
 while running do
+    cycle += 1
+
+    print("\n========== CYCLE", cycle, "==========")
+
     local data = getData()
 
     if not data then
-        warn("[GAGAL] Data player tidak ditemukan")
-        break
+        warn("[WAIT] Data belum tersedia")
+        task.wait(CHECK_DELAY)
+        continue
     end
 
     local gems = tonumber(data.gems) or 0
 
-    print("\n[GEMS]", gems)
+    print("[GEMS]", gems)
 
     if gems <= MIN_GEMS then
-        warn("[STOP] Gems tidak mencukupi")
-        break
+        print("[WAIT] Gems belum mencukupi")
+        task.wait(CHECK_DELAY)
+        continue
     end
 
     local needSummon, checked = checkHeroes(data)
@@ -97,8 +116,9 @@ while running do
     print("[HERO DIPERIKSA]", checked)
 
     if not needSummon then
-        print("[STOP] Semua hero sudah Value 5")
-        break
+        print("[WAIT] Semua hero sudah Value 5")
+        task.wait(CHECK_DELAY)
+        continue
     end
 
     print("[SUMMON] Melakukan summon 50x...")
@@ -114,11 +134,15 @@ while running do
     end)
 
     if ok then
+        totalSummons += 50
         print("[SUMMON SELESAI]", result)
     else
+        totalFailed += 1
         warn("[SUMMON GAGAL]", result)
-        break
     end
+
+    print("[TOTAL SUMMON]", totalSummons)
+    print("[TOTAL FAILED]", totalFailed)
 
     task.wait(CHECK_DELAY)
 end
