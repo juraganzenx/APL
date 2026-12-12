@@ -1,0 +1,754 @@
+
+--==================================================
+-- AUTO CONTROL PANEL
+-- SUMMON / DUPE / GEAR / PICK / CLAIM
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+
+local UI = require(RS.Client.UI)
+local Defs = require(RS.Shared.Defs)
+local Meta = require(RS.Shared.Meta)
+local Net = require(RS.Shared.Net)
+
+local Player = Players.LocalPlayer
+
+--==================================================
+-- SETTINGS
+--==================================================
+
+local CONFIG = {
+    Summon = true,
+    Dupe = true,
+    Gear = true,
+    Pick = true,
+    Claim = true
+}
+
+local DELAY = {
+    Summon = 5,
+    Dupe = 2,
+    Gear = 10,
+    Pick = 10,
+    Claim = 5
+}
+
+local MIN_GEMS = 5000
+local TARGET_VALUE = 5
+local TEAM_SIZE = Defs.TeamSize or 4
+local SLOT_COUNT = Meta.GearSlots
+
+--==================================================
+-- GET PLAYER DATA
+--==================================================
+
+local getups = debug and debug.getupvalues
+
+local function GetData()
+
+    if type(UI.Data) == "function" then
+        local ok, result = pcall(UI.Data)
+
+        if ok and type(result) == "table" then
+            return result
+        end
+    end
+
+    if getups and type(UI.OnData) == "function" then
+        local ok, values = pcall(getups, UI.OnData)
+
+        if ok then
+            for _, v in pairs(values) do
+                if type(v) == "table"
+                    and type(v.owned) == "table" then
+                    return v
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+--==================================================
+-- GUI
+--==================================================
+
+local old = Player.PlayerGui:FindFirstChild("AutoControlPanel")
+
+if old then
+    old:Destroy()
+end
+
+local Screen = Instance.new("ScreenGui")
+Screen.Name = "AutoControlPanel"
+Screen.ResetOnSpawn = false
+Screen.Parent = Player.PlayerGui
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.fromOffset(270, 330)
+Main.Position = UDim2.new(0, 30, 0.3, 0)
+Main.BackgroundColor3 = Color3.fromRGB(25, 27, 35)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Draggable = true
+Main.Parent = Screen
+
+local Corner = Instance.new("UICorner")
+Corner.CornerRadius = UDim.new(0, 10)
+Corner.Parent = Main
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 42)
+Title.BackgroundColor3 = Color3.fromRGB(40, 43, 55)
+Title.Text = "AUTO CONTROL PANEL"
+Title.TextColor3 = Color3.new(1, 1, 1)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 15
+Title.Parent = Main
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 10)
+TitleCorner.Parent = Title
+
+local Container = Instance.new("Frame")
+Container.Position = UDim2.fromOffset(12, 55)
+Container.Size = UDim2.new(1, -24, 0, 215)
+Container.BackgroundTransparency = 1
+Container.Parent = Main
+
+local Layout = Instance.new("UIListLayout")
+Layout.Padding = UDim.new(0, 7)
+Layout.Parent = Container
+
+local Buttons = {}
+
+local function UpdateButton(name)
+
+    local enabled = CONFIG[name]
+    local button = Buttons[name]
+
+    if not button then return end
+
+    button.Text = name .. " : " .. (enabled and "ON" or "OFF")
+
+    button.BackgroundColor3 = enabled
+        and Color3.fromRGB(35, 145, 85)
+        or Color3.fromRGB(160, 55, 55)
+end
+
+local function CreateToggle(name)
+
+    local button = Instance.new("TextButton")
+    button.Name = name
+    button.Size = UDim2.new(1, 0, 0, 35)
+    button.BackgroundColor3 = Color3.fromRGB(35, 145, 85)
+    button.BorderSizePixel = 0
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 13
+    button.Parent = Container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = button
+
+    Buttons[name] = button
+    UpdateButton(name)
+
+    button.MouseButton1Click:Connect(function()
+        CONFIG[name] = not CONFIG[name]
+        UpdateButton(name)
+
+        print("[PANEL]", name, CONFIG[name] and "ON" or "OFF")
+    end)
+end
+
+CreateToggle("Summon")
+CreateToggle("Dupe")
+CreateToggle("Gear")
+CreateToggle("Pick")
+CreateToggle("Claim")
+
+--==================================================
+-- ALL ON / ALL OFF
+--==================================================
+
+local function CreateControlButton(text, position, callback, color)
+
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 115, 0, 32)
+    button.Position = position
+    button.BackgroundColor3 = color
+    button.Text = text
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 12
+    button.Parent = Main
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = button
+
+    button.MouseButton1Click:Connect(callback)
+
+    return button
+end
+
+CreateControlButton(
+    "ALL ON",
+    UDim2.fromOffset(12, 280),
+    function()
+        for name in pairs(CONFIG) do
+            CONFIG[name] = true
+            UpdateButton(name)
+        end
+    end,
+    Color3.fromRGB(35, 145, 85)
+)
+
+CreateControlButton(
+    "ALL OFF",
+    UDim2.fromOffset(143, 280),
+    function()
+        for name in pairs(CONFIG) do
+            CONFIG[name] = false
+            UpdateButton(name)
+        end
+    end,
+    Color3.fromRGB(160, 55, 55)
+)
+
+local Status = Instance.new("TextLabel")
+Status.Position = UDim2.fromOffset(12, 312)
+Status.Size = UDim2.new(1, -24, 0, 15)
+Status.BackgroundTransparency = 1
+Status.Text = "AUTO RUNNING"
+Status.TextColor3 = Color3.fromRGB(100, 220, 140)
+Status.Font = Enum.Font.Gotham
+Status.TextSize = 10
+Status.Parent = Main
+
+--==================================================
+-- AUTO SUMMON
+--==================================================
+
+local function AutoSummon()
+
+    local data = GetData()
+
+    if not data then
+        warn("[SUMMON] Data tidak ditemukan")
+        return
+    end
+
+    local gems = tonumber(data.gems) or 0
+
+    if gems <= MIN_GEMS then
+        print("[SUMMON] Gems tidak cukup:", gems)
+        return
+    end
+
+    local needSummon = false
+
+    for key, heroData in pairs(data.owned or {}) do
+
+        local def = Defs.Chars[key]
+
+        if def and (tonumber(def.rarity) or 0) <= 3
+            and (tonumber(def.rarity) or 0) > 0 then
+
+            local value
+
+            if type(heroData) == "table" then
+                value = tonumber(heroData.value)
+            else
+                value = tonumber(heroData)
+            end
+
+            value = value or 0
+
+            if value < TARGET_VALUE then
+                needSummon = true
+                break
+            end
+        end
+    end
+
+    if needSummon then
+
+        print("[SUMMON] Summoning 50x")
+
+        local ok, result = pcall(function()
+            return RS.Remotes.Roll:InvokeServer(
+                50,
+                nil,
+                nil,
+                nil,
+                "normal"
+            )
+        end)
+
+        if ok then
+            print("[SUMMON] Success:", result)
+        else
+            warn("[SUMMON] Failed:", result)
+        end
+
+    else
+        print("[SUMMON] Semua target sudah Value 5")
+    end
+end
+
+--==================================================
+-- AUTO DUPE UPGRADE
+--==================================================
+
+local function AutoDupe()
+
+    local data = GetData()
+
+    if not data or type(data.dupes) ~= "table" then
+        warn("[DUPE] Data dupes tidak ditemukan")
+        return
+    end
+
+    local queue = {}
+
+    for key, amount in pairs(data.dupes) do
+
+        if (tonumber(amount) or 0) > 0 then
+            table.insert(queue, key)
+        end
+    end
+
+    table.sort(queue)
+
+    if #queue == 0 then
+        print("[DUPE] Tidak ada duplicate")
+        return
+    end
+
+    for _, key in ipairs(queue) do
+
+        if not CONFIG.Dupe then
+            print("[DUPE] OFF")
+            return
+        end
+
+        while CONFIG.Dupe do
+
+            data = GetData()
+
+            if not data then break end
+
+            local remaining = tonumber(data.dupes[key]) or 0
+
+            if remaining <= 0 then
+                break
+            end
+
+            local ok, result = pcall(function()
+                return RS.Remotes.Level:InvokeServer(
+                    "dupe",
+                    key
+                )
+            end)
+
+            if not ok then
+                warn("[DUPE] Error:", key, result)
+                break
+            end
+
+            if type(result) ~= "table" or result.ok ~= true then
+                warn("[DUPE] Server menolak:", key)
+                break
+            end
+
+            print(
+                "[DUPE] UPGRADED",
+                key,
+                "GRADE:",
+                result.stars,
+                "LEFT:",
+                result.left
+            )
+
+            task.wait(0.3)
+        end
+    end
+end
+
+--==================================================
+-- AUTO EQUIP GEAR DPS
+--==================================================
+
+local function GetDPS(gear)
+
+    local s = gear and gear.s or {}
+
+    local atk = tonumber(s.atk) or 0
+    local sp = tonumber(s.sp) or 0
+    local crit = tonumber(s.critDmg) or 0
+
+    return atk * (1 + sp) * (1 + crit)
+end
+
+local function AutoGear()
+
+    local data = GetData()
+
+    if not data
+        or type(data.team) ~= "table"
+        or type(data.gear) ~= "table"
+        or type(data.equip) ~= "table" then
+
+        warn("[GEAR] Data tidak valid")
+        return
+    end
+
+    local team = {}
+    local teamSet = {}
+
+    for _, hero in ipairs(data.team) do
+        if not teamSet[hero] then
+            teamSet[hero] = true
+            table.insert(team, hero)
+        end
+    end
+
+    -- Unequip inactive heroes
+    for hero, slots in pairs(data.equip) do
+
+        if not teamSet[hero] then
+
+            for slot = 1, SLOT_COUNT do
+
+                if not CONFIG.Gear then return end
+
+                local gearId = slots[slot]
+
+                if gearId and gearId ~= "" then
+
+                    pcall(function()
+                        RS.Remotes.Gear:InvokeServer(
+                            "unequip",
+                            hero,
+                            slot
+                        )
+                    end)
+
+                    task.wait(0.5)
+                end
+            end
+        end
+    end
+
+    task.wait(1)
+
+    data = GetData()
+    if not data then return end
+
+    local activeGear = {}
+
+    for _, hero in ipairs(team) do
+
+        activeGear[hero] = {}
+
+        for slot = 1, SLOT_COUNT do
+
+            local id = (data.equip[hero] or {})[slot]
+
+            if id and id ~= "" then
+                activeGear[hero][id] = true
+            end
+        end
+    end
+
+    -- Optimize each hero
+    for _, hero in ipairs(team) do
+
+        if not CONFIG.Gear then return end
+
+        local equipped = data.equip[hero] or {}
+        local heroTypes = {}
+
+        for slot = 1, SLOT_COUNT do
+
+            local id = equipped[slot]
+            local gear = id and data.gear[id]
+
+            if gear then
+                heroTypes[gear.t] =
+                    (heroTypes[gear.t] or 0) + 1
+            end
+        end
+
+        for slot = 1, SLOT_COUNT do
+
+            if not CONFIG.Gear then return end
+
+            local currentId = equipped[slot]
+            local currentGear = currentId
+                and currentId ~= ""
+                and data.gear[currentId]
+                or nil
+
+            if currentGear then
+                heroTypes[currentGear.t] =
+                    math.max(0, (heroTypes[currentGear.t] or 0) - 1)
+            end
+
+            local bestId
+            local bestGear
+            local bestScore = -math.huge
+
+            for id, gear in pairs(data.gear) do
+
+                local available = true
+
+                for _, otherHero in ipairs(team) do
+                    if otherHero ~= hero
+                        and activeGear[otherHero][id] then
+                        available = false
+                        break
+                    end
+                end
+
+                local typeAvailable =
+                    (heroTypes[gear.t] or 0) == 0
+
+                local valid = false
+
+                if available and typeAvailable then
+
+                    if currentGear then
+                        valid = gear.t == currentGear.t
+                            and GetDPS(gear) > GetDPS(currentGear)
+                    else
+                        valid = true
+                    end
+                end
+
+                if valid then
+
+                    local score = GetDPS(gear)
+
+                    if score > bestScore then
+                        bestScore = score
+                        bestId = id
+                        bestGear = gear
+                    end
+                end
+            end
+
+            if bestId then
+
+                print("[GEAR] PLAN:", hero, slot, bestId)
+
+                local canEquip = true
+
+                if currentId and currentId ~= "" then
+
+                    local ok = pcall(function()
+                        return RS.Remotes.Gear:InvokeServer(
+                            "unequip",
+                            hero,
+                            slot
+                        )
+                    end)
+
+                    if not ok then
+                        canEquip = false
+                    end
+
+                    task.wait(0.5)
+                end
+
+                if canEquip and CONFIG.Gear then
+
+                    local ok, result = pcall(function()
+                        return RS.Remotes.Gear:InvokeServer(
+                            "equip",
+                            hero,
+                            slot,
+                            bestId
+                        )
+                    end)
+
+                    if ok then
+                        print("[GEAR] EQUIPPED:", bestId, result)
+                    else
+                        warn("[GEAR] FAILED:", bestId, result)
+                    end
+                end
+
+                heroTypes[bestGear.t] =
+                    (heroTypes[bestGear.t] or 0) + 1
+
+                activeGear[hero][bestId] = true
+
+            elseif currentGear then
+
+                heroTypes[currentGear.t] =
+                    (heroTypes[currentGear.t] or 0) + 1
+            end
+
+            task.wait(0.5)
+        end
+    end
+
+    print("[GEAR] Optimization complete")
+end
+
+--==================================================
+-- AUTO PICK RARITY + ATK
+--==================================================
+
+local function AutoPick()
+
+    local data = GetData()
+
+    if not data or type(data.owned) ~= "table" then
+        warn("[PICK] Data tidak ditemukan")
+        return
+    end
+
+    local heroes = {}
+
+    for heroId, ownedData in pairs(data.owned) do
+
+        local def = Defs.Chars[heroId]
+
+        if def then
+
+            table.insert(heroes, {
+                id = heroId,
+                name = def.name or heroId,
+                rarity = tonumber(def.rarity) or 0,
+                atk = tonumber(def.atk) or 0
+            })
+        end
+    end
+
+    table.sort(heroes, function(a, b)
+
+        if a.rarity ~= b.rarity then
+            return a.rarity > b.rarity
+        end
+
+        if a.atk ~= b.atk then
+            return a.atk > b.atk
+        end
+
+        return a.id < b.id
+    end)
+
+    local bestTeam = {}
+
+    for i, hero in ipairs(heroes) do
+
+        print(
+            "[PICK RANK]",
+            i,
+            hero.id,
+            "RARITY:",
+            hero.rarity,
+            "ATK:",
+            hero.atk
+        )
+
+        if i <= TEAM_SIZE then
+            table.insert(bestTeam, hero.id)
+        end
+    end
+
+    if #bestTeam == 0 then return end
+
+    -- Check actual team before sending
+    local currentTeam = data.team
+    local same = type(currentTeam) == "table"
+        and #currentTeam == #bestTeam
+
+    if same then
+        for i = 1, #bestTeam do
+            if currentTeam[i] ~= bestTeam[i] then
+                same = false
+                break
+            end
+        end
+    end
+
+    if same then
+        print("[PICK] Team sudah optimal")
+        return
+    end
+
+    local ok, err = pcall(function()
+        Net.Event("SetTeam"):FireServer(bestTeam)
+    end)
+
+    if ok then
+        print("[PICK] Request dikirim:", table.concat(bestTeam, ", "))
+    else
+        warn("[PICK] Failed:", err)
+    end
+end
+
+--==================================================
+-- AUTO CLAIM
+--==================================================
+
+local function AutoClaim()
+
+    local ok, result = pcall(function()
+        return RS.Remotes.Claim:InvokeServer("all")
+    end)
+
+    if ok then
+        print("[CLAIM] Success:", result)
+    else
+        warn("[CLAIM] Failed:", result)
+    end
+end
+
+--==================================================
+-- LOOP RUNNERS
+--==================================================
+
+local function StartLoop(name, callback, delay)
+
+    task.spawn(function()
+
+        while Screen.Parent do
+
+            if CONFIG[name] then
+
+                local ok, err = pcall(callback)
+
+                if not ok then
+                    warn("[" .. name .. "] ERROR:", err)
+                end
+
+            end
+
+            task.wait(delay)
+        end
+    end)
+end
+
+--==================================================
+-- START ALL LOOPS
+--==================================================
+
+StartLoop("Summon", AutoSummon, DELAY.Summon)
+StartLoop("Dupe", AutoDupe, DELAY.Dupe)
+StartLoop("Gear", AutoGear, DELAY.Gear)
+StartLoop("Pick", AutoPick, DELAY.Pick)
+StartLoop("Claim", AutoClaim, DELAY.Claim)
+
+print("===================================")
+print("[AUTO PANEL] ALL LOOPS STARTED")
+print("[AUTO PANEL] DEFAULT: ALL ON")
+print("===================================")
