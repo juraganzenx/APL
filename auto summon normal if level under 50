@@ -7,7 +7,7 @@ local Defs = require(RS.Shared.Defs)
 local Roll = RS.Remotes.Roll
 
 local CHECK_DELAY = 5
-local MIN_GEMS = 5000
+local MIN_GEMS = 12000
 local TARGET_VALUE = 5
 
 local running = true
