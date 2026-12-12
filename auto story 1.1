@@ -1,5 +1,8 @@
 
+--==================================================
 -- AUTO STORY FARM LEVEL 10-59
+-- AUTO CONTINUE AFTER LEVEL UP / EXP RESET
+--==================================================
 
 local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
@@ -8,25 +11,33 @@ local Remotes = RS:WaitForChild("Remotes")
 local Setting = Remotes:WaitForChild("Setting")
 local Story = Remotes:WaitForChild("Story")
 
+-- CONFIGURATION
 local EXP_INTERVAL = 24
 local MIN_LEVEL = 10
 local TARGET_LEVEL = 60
-local CHECK_DELAY = 0.6
+local CHECK_DELAY = 0.3
 
 local RUNNING = true
 local busy = false
 
+--==================================================
 -- GET PLAYER DATA
+--==================================================
+
 local function GetData()
     if type(UI.Data) == "function" then
         local ok, result = pcall(UI.Data)
+
         if ok and type(result) == "table" then
             return result
         end
     end
 end
 
+--==================================================
 -- FIND LEVEL AND EXP
+--==================================================
+
 local function FindValue(tbl, names)
     for k, v in pairs(tbl) do
         local key = tostring(k):lower()
@@ -41,6 +52,7 @@ local function FindValue(tbl, names)
     for _, v in pairs(tbl) do
         if type(v) == "table" then
             local result = FindValue(v, names)
+
             if result ~= nil then
                 return result
             end
@@ -50,17 +62,34 @@ end
 
 local function GetStats()
     local data = GetData()
-    if not data then return nil end
 
-    local level = FindValue(data, {"level", "lvl"})
-    local exp = FindValue(data, {"exp", "xp", "experience"})
+    if not data then
+        return nil
+    end
+
+    local level = FindValue(data, {
+        "level",
+        "lvl"
+    })
+
+    local exp = FindValue(data, {
+        "exp",
+        "xp",
+        "experience"
+    })
 
     return level, exp
 end
 
+--==================================================
 -- START STORY
+--==================================================
+
 local function StartStory()
-    if busy then return end
+    if busy or not RUNNING then
+        return
+    end
+
     busy = true
 
     print("[AUTO STORY] Starting story...")
@@ -74,7 +103,10 @@ local function StartStory()
     busy = false
 end
 
--- MAIN
+--==================================================
+-- INITIAL CHECK
+--==================================================
+
 local level, exp = GetStats()
 
 if not level or not exp then
@@ -85,24 +117,32 @@ end
 print("[AUTO STORY] Level:", level)
 print("[AUTO STORY] EXP:", exp)
 
--- LEVEL CHECK
 if level < MIN_LEVEL then
-    print("[AUTO STORY] Level below 10. Waiting disabled.")
+    warn("[AUTO STORY] Level below 10. Script stopped.")
     return
 end
 
 if level >= TARGET_LEVEL then
-    print("[AUTO STORY] Level 60 reached.")
+    print("[AUTO STORY] Target level already reached.")
     return
 end
 
+-- ENABLE STORY AUTO
 Setting:FireServer("storyAuto", true)
 
+-- SAVE INITIAL STATS
 local lastExp = exp
+local lastLevel = level
 
+-- START FIRST STORY
 StartStory()
 
+--==================================================
+-- MAIN LOOP
+--==================================================
+
 while RUNNING do
+
     task.wait(CHECK_DELAY)
 
     local currentLevel, currentExp = GetStats()
@@ -114,14 +154,52 @@ while RUNNING do
     -- STOP AT LEVEL 60
     if currentLevel >= TARGET_LEVEL then
         print("[AUTO STORY] Level 60 reached. Stopping.")
+
         RUNNING = false
         break
     end
 
-    if currentExp >= lastExp + EXP_INTERVAL then
-        print("[AUTO STORY] EXP increased:", lastExp, "->", currentExp)
+    -- LEVEL UP DETECTED
+    if currentLevel > lastLevel then
+
+        print(
+            "[AUTO STORY] Level Up:",
+            lastLevel,
+            "->",
+            currentLevel
+        )
+
+        lastLevel = currentLevel
+        lastExp = currentExp
+
+        StartStory()
+
+    -- EXP RESET DETECTED
+    elseif currentExp < lastExp then
+
+        print(
+            "[AUTO STORY] EXP Reset:",
+            lastExp,
+            "->",
+            currentExp
+        )
 
         lastExp = currentExp
+
+        StartStory()
+
+    -- NORMAL EXP INCREASE
+    elseif currentExp >= lastExp + EXP_INTERVAL then
+
+        print(
+            "[AUTO STORY] EXP increased:",
+            lastExp,
+            "->",
+            currentExp
+        )
+
+        lastExp = currentExp
+
         StartStory()
     end
 end
