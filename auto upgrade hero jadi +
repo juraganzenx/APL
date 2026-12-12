@@ -1,0 +1,141 @@
+local RS = game:GetService("ReplicatedStorage")
+
+local UI = require(RS.Client.UI)
+local Level = RS.Remotes.Level
+
+local getups = (debug and debug.getupvalues) or getupvalues
+
+if not getups then
+    warn("[AUTO UPGRADE] getupvalues tidak tersedia")
+    return
+end
+
+local DELAY = 0.3
+local CHECK_DELAY = 5
+
+local function getData()
+    local success, ups = pcall(getups, UI.OnData)
+
+    if not success then
+        warn("[AUTO UPGRADE] Gagal membaca data:", ups)
+        return nil
+    end
+
+    for _, value in pairs(ups) do
+        if type(value) == "table"
+            and type(value.owned) == "table"
+            and type(value.dupes) == "table" then
+            return value
+        end
+    end
+
+    return nil
+end
+
+local totalUpgrades = 0
+local totalFailed = 0
+local cycle = 0
+
+print("========== AUTO UPGRADE LOOP ==========")
+
+while true do
+    cycle += 1
+
+    print("\n========== CYCLE", cycle, "==========")
+
+    local data = getData()
+
+    if not data then
+        warn("[STOP] Data player tidak ditemukan")
+        break
+    end
+
+    local queue = {}
+
+    for key, amount in pairs(data.dupes) do
+        amount = tonumber(amount) or 0
+
+        if amount > 0 then
+            table.insert(queue, key)
+        end
+    end
+
+    table.sort(queue)
+
+    print("[HERO DUPES]", #queue)
+
+    if #queue == 0 then
+        print("[STOP] Semua dupe sudah habis")
+        break
+    end
+
+    local cycleFailed = false
+
+    for _, key in ipairs(queue) do
+        print("--------------------------------")
+        print("[HERO]", key)
+
+        while true do
+            -- Ambil data terbaru
+            data = getData()
+
+            if not data then
+                warn("[ERROR] Data tidak ditemukan")
+                cycleFailed = true
+                break
+            end
+
+            local remaining = tonumber(data.dupes[key]) or 0
+
+            if remaining <= 0 then
+                print("[SELESAI]", key)
+                break
+            end
+
+            local ok, result = pcall(function()
+                return Level:InvokeServer("dupe", key)
+            end)
+
+            if not ok then
+                warn("[ERROR]", key, result)
+                totalFailed += 1
+                cycleFailed = true
+                break
+            end
+
+            if type(result) ~= "table" or result.ok ~= true then
+                warn("[GAGAL]", key, "Server menolak upgrade")
+                totalFailed += 1
+                cycleFailed = true
+                break
+            end
+
+            totalUpgrades += 1
+
+            print(
+                "[UPGRADED]",
+                key,
+                "| GRADE:", result.stars,
+                "| DUPES LEFT:", result.left
+            )
+
+            task.wait(DELAY)
+        end
+
+        if cycleFailed then
+            break
+        end
+    end
+
+    if cycleFailed then
+        warn("[STOP] Terjadi kegagalan upgrade")
+        break
+    end
+
+    task.wait(CHECK_DELAY)
+end
+
+print("\n========== HASIL AKHIR ==========")
+print("Total upgrade:", totalUpgrades)
+print("Hero gagal:", totalFailed)
+print("========== SELESAI ==========")
