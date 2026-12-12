@@ -1,0 +1,38 @@
+SD4SRG
+
+local Event = game:GetService("ReplicatedStorage").Remotes.Setting
+
+-- AUTO SB
+Event:FireServer("opt", {
+    "sbAuto",
+    true
+})
+
+-- CUTIN OFF
+Event:FireServer("opt", {
+    "cutin",
+    false
+})
+
+-- FLASH OFF
+Event:FireServer("opt", {
+    "flash",
+    false
+})
+
+-- FX LEVEL 1
+Event:FireServer("opt", {
+    "fx",
+    1
+})
+
+-- DAMAGE NUMBERS OFF
+Event:FireServer("opt", {
+    "nums",
+    false
+})
+
+-- GAME SPEED 3
+Event:FireServer("speed", 3)
+
+print("Semua setting berhasil dikirim!")
