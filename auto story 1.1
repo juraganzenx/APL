@@ -1,5 +1,5 @@
 
--- AUTO STORY FARM UNTIL LEVEL 10
+-- AUTO STORY FARM LEVEL 10-59
 
 local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
@@ -9,6 +9,7 @@ local Setting = Remotes:WaitForChild("Setting")
 local Story = Remotes:WaitForChild("Story")
 
 local EXP_INTERVAL = 24
+local MIN_LEVEL = 10
 local TARGET_LEVEL = 60
 local CHECK_DELAY = 0.3
 
@@ -51,13 +52,8 @@ local function GetStats()
     local data = GetData()
     if not data then return nil end
 
-    local level = FindValue(data, {
-        "level", "lvl"
-    })
-
-    local exp = FindValue(data, {
-        "exp", "xp", "experience"
-    })
+    local level = FindValue(data, {"level", "lvl"})
+    local exp = FindValue(data, {"exp", "xp", "experience"})
 
     return level, exp
 end
@@ -82,15 +78,21 @@ end
 local level, exp = GetStats()
 
 if not level or not exp then
-    warn("[AUTO STORY] Level / EXP not found. Check data keys.")
+    warn("[AUTO STORY] Level / EXP not found.")
     return
 end
 
 print("[AUTO STORY] Level:", level)
 print("[AUTO STORY] EXP:", exp)
 
+-- LEVEL CHECK
+if level < MIN_LEVEL then
+    print("[AUTO STORY] Level below 10. Waiting disabled.")
+    return
+end
+
 if level >= TARGET_LEVEL then
-    print("[AUTO STORY] Level target reached.")
+    print("[AUTO STORY] Level 60 reached.")
     return
 end
 
@@ -109,8 +111,9 @@ while RUNNING do
         continue
     end
 
+    -- STOP AT LEVEL 60
     if currentLevel >= TARGET_LEVEL then
-        print("[AUTO STORY] Level 10 reached. Stopping.")
+        print("[AUTO STORY] Level 60 reached. Stopping.")
         RUNNING = false
         break
     end
