@@ -1,0 +1,200 @@
+
+--==================================================
+-- AUTO PICK BEST HERO
+-- RARITY PRIORITY + ATK LOOP
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+
+local UI = require(RS.Client.UI)
+local Defs = require(RS.Shared.Defs)
+local Net = require(RS.Shared.Net)
+
+local getups = (debug and debug.getupvalues) or getupvalues
+
+if not getups then
+    warn("[AUTO PICK] getupvalues tidak tersedia")
+    return
+end
+
+local TEAM_SIZE = Defs.TeamSize or 4
+local LOOP_DELAY = 10
+
+local lastTeam = nil
+
+--==================================================
+-- GET DATA
+--==================================================
+
+local function GetData()
+
+    local success, upvalues = pcall(getups, UI.OnData)
+
+    if not success then
+        return nil
+    end
+
+    for _, value in pairs(upvalues) do
+
+        if type(value) == "table"
+            and type(value.owned) == "table" then
+
+            return value
+        end
+    end
+
+    return nil
+end
+
+--==================================================
+-- COMPARE TEAM
+--==================================================
+
+local function SameTeam(a, b)
+
+    if not a or not b then
+        return false
+    end
+
+    if #a ~= #b then
+        return false
+    end
+
+    for i = 1, #a do
+        if a[i] ~= b[i] then
+            return false
+        end
+    end
+
+    return true
+end
+
+--==================================================
+-- MAIN LOOP
+--==================================================
+
+print("========== AUTO PICK LOOP START ==========")
+
+while true do
+
+    print("\n========== NEW SCAN ==========")
+
+    local data = GetData()
+
+    if not data then
+        warn("[AUTO PICK] Data hero tidak ditemukan")
+        break
+    end
+
+    local heroes = {}
+
+    --==============================================
+    -- SCAN ALL HEROES
+    --==============================================
+
+    for heroId, ownedData in pairs(data.owned) do
+
+        local def = Defs.Chars[heroId]
+
+        if def then
+
+            local rarity = tonumber(def.rarity) or 0
+            local atk = tonumber(def.atk) or 0
+
+            table.insert(heroes, {
+                id = heroId,
+                name = def.name or heroId,
+                rarity = rarity,
+                atk = atk
+            })
+        end
+    end
+
+    --==============================================
+    -- SORT RARITY + ATK
+    --==============================================
+
+    table.sort(heroes, function(a, b)
+
+        if a.rarity ~= b.rarity then
+            return a.rarity > b.rarity
+        end
+
+        if a.atk ~= b.atk then
+            return a.atk > b.atk
+        end
+
+        return a.id < b.id
+    end)
+
+    --==============================================
+    -- BUILD BEST TEAM
+    --==============================================
+
+    local bestTeam = {}
+
+    print("========== HERO RANKING ==========")
+
+    for i, hero in ipairs(heroes) do
+
+        print(string.format(
+            "#%d | %s | RARITY: %d | ATK: %.2f",
+            i,
+            hero.name,
+            hero.rarity,
+            hero.atk
+        ))
+
+        if i <= TEAM_SIZE then
+            bestTeam[#bestTeam + 1] = hero.id
+        end
+    end
+
+    --==============================================
+    -- SEND TEAM IF CHANGED
+    --==============================================
+
+    if #bestTeam == 0 then
+
+        warn("[AUTO PICK] Tidak ada hero")
+        break
+
+    end
+
+    print("========== BEST TEAM ==========")
+
+    for i, id in ipairs(bestTeam) do
+        print("Slot", i, ":", id)
+    end
+
+    if not SameTeam(bestTeam, lastTeam) then
+
+        print("[AUTO PICK] Team berubah, mengirim SetTeam...")
+
+        local sent, err = pcall(function()
+            Net.Event("SetTeam"):FireServer(bestTeam)
+        end)
+
+        if sent then
+
+            lastTeam = table.clone(bestTeam)
+
+            print("[SUCCESS] SetTeam request dikirim")
+            print("Team:", table.concat(bestTeam, ", "))
+
+        else
+
+            warn("[FAILED]", err)
+
+        end
+
+    else
+
+        print("[SKIP] Team masih sama")
+
+    end
+
+    task.wait(LOOP_DELAY)
+end
+
+print("========== AUTO PICK LOOP STOP ==========")
