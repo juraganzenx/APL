@@ -1,7 +1,7 @@
 
 --==================================================
 -- AUTO PICK BEST HERO
--- RARITY PRIORITY + ATK LOOP
+-- PRIORITY HERO + RARITY + ATK LOOP
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -17,8 +17,20 @@ if not getups then
     return
 end
 
+--==================================================
+-- CONFIG
+--==================================================
+
 local TEAM_SIZE = Defs.TeamSize or 4
 local LOOP_DELAY = 10
+
+-- HERO PRIORITY
+local PRIORITY_HERO = {
+    "light",
+    "thunder",
+    "boar",
+    "scientist"
+}
 
 local lastTeam = nil
 
@@ -61,9 +73,11 @@ local function SameTeam(a, b)
     end
 
     for i = 1, #a do
+
         if a[i] ~= b[i] then
             return false
         end
+
     end
 
     return true
@@ -83,13 +97,15 @@ while true do
 
     if not data then
         warn("[AUTO PICK] Data hero tidak ditemukan")
-        break
+        task.wait(LOOP_DELAY)
+        continue
     end
 
     local heroes = {}
+    local ownedLookup = {}
 
     --==============================================
-    -- SCAN ALL HEROES
+    -- SCAN ALL OWNED HEROES
     --==============================================
 
     for heroId, ownedData in pairs(data.owned) do
@@ -98,16 +114,18 @@ while true do
 
         if def then
 
-            local rarity = tonumber(def.rarity) or 0
-            local atk = tonumber(def.atk) or 0
-
-            table.insert(heroes, {
+            local hero = {
                 id = heroId,
                 name = def.name or heroId,
-                rarity = rarity,
-                atk = atk
-            })
+                rarity = tonumber(def.rarity) or 0,
+                atk = tonumber(def.atk) or 0
+            }
+
+            table.insert(heroes, hero)
+            ownedLookup[heroId] = hero
+
         end
+
     end
 
     --==============================================
@@ -124,7 +142,8 @@ while true do
             return a.atk > b.atk
         end
 
-        return a.id < b.id
+        return tostring(a.id) < tostring(b.id)
+
     end)
 
     --==============================================
@@ -132,69 +151,119 @@ while true do
     --==============================================
 
     local bestTeam = {}
+    local selected = {}
 
-    print("========== HERO RANKING ==========")
+    -- PRIORITY HERO FIRST
 
-    for i, hero in ipairs(heroes) do
+    print("========== PRIORITY HERO ==========")
 
-        print(string.format(
-            "#%d | %s | RARITY: %d | ATK: %.2f",
-            i,
-            hero.name,
-            hero.rarity,
-            hero.atk
-        ))
+    for _, heroId in ipairs(PRIORITY_HERO) do
 
-        if i <= TEAM_SIZE then
-            bestTeam[#bestTeam + 1] = hero.id
+        if #bestTeam >= TEAM_SIZE then
+            break
         end
+
+        local hero = ownedLookup[heroId]
+
+        if hero and not selected[heroId] then
+
+            table.insert(bestTeam, heroId)
+            selected[heroId] = true
+
+            print(
+                "[PRIORITY]",
+                hero.name,
+                "| ID:",
+                hero.id
+            )
+
+        else
+
+            print("[NOT OWNED]", heroId)
+
+        end
+
     end
 
     --==============================================
-    -- SEND TEAM IF CHANGED
+    -- AUTO FILL REMAINING SLOTS
+    --==============================================
+
+    print("========== AUTO FILL ==========")
+
+    for _, hero in ipairs(heroes) do
+
+        if #bestTeam >= TEAM_SIZE then
+            break
+        end
+
+        if not selected[hero.id] then
+
+            table.insert(bestTeam, hero.id)
+            selected[hero.id] = true
+
+            print(
+                "[AUTO FILL]",
+                hero.name,
+                "| RARITY:",
+                hero.rarity,
+                "| ATK:",
+                hero.atk
+            )
+
+        end
+
+    end
+
+    --==============================================
+    -- SEND TEAM
     --==============================================
 
     if #bestTeam == 0 then
 
         warn("[AUTO PICK] Tidak ada hero")
-        break
-
-    end
-
-    print("========== BEST TEAM ==========")
-
-    for i, id in ipairs(bestTeam) do
-        print("Slot", i, ":", id)
-    end
-
-    if not SameTeam(bestTeam, lastTeam) then
-
-        print("[AUTO PICK] Team berubah, mengirim SetTeam...")
-
-        local sent, err = pcall(function()
-            Net.Event("SetTeam"):FireServer(bestTeam)
-        end)
-
-        if sent then
-
-            lastTeam = table.clone(bestTeam)
-
-            print("[SUCCESS] SetTeam request dikirim")
-            print("Team:", table.concat(bestTeam, ", "))
-
-        else
-
-            warn("[FAILED]", err)
-
-        end
 
     else
 
-        print("[SKIP] Team masih sama")
+        print("========== FINAL TEAM ==========")
+
+        for i, id in ipairs(bestTeam) do
+            print("Slot", i, ":", id)
+        end
+
+        if not SameTeam(bestTeam, lastTeam) then
+
+            print("[AUTO PICK] Team berubah, mengirim SetTeam...")
+
+            local sent, err = pcall(function()
+
+                Net.Event("SetTeam"):FireServer(bestTeam)
+
+            end)
+
+            if sent then
+
+                lastTeam = table.clone(bestTeam)
+
+                print("[SUCCESS] SetTeam request dikirim")
+                print("Team:", table.concat(bestTeam, ", "))
+
+            else
+
+                warn("[FAILED]", err)
+
+            end
+
+        else
+
+            print("[SKIP] Team masih sama")
+
+        end
 
     end
 
     task.wait(LOOP_DELAY)
+
 end
 
 print("========== AUTO PICK LOOP STOP ==========")
