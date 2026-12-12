@@ -1,3 +1,4 @@
+
 local RS = game:GetService("ReplicatedStorage")
 
 local UI = require(RS.Client.UI)
@@ -12,6 +13,10 @@ end
 
 local DELAY = 0.3
 local CHECK_DELAY = 5
+
+local totalUpgrades = 0
+local totalFailed = 0
+local cycle = 0
 
 local function getData()
     local success, ups = pcall(getups, UI.OnData)
@@ -32,10 +37,6 @@ local function getData()
     return nil
 end
 
-local totalUpgrades = 0
-local totalFailed = 0
-local cycle = 0
-
 print("========== AUTO UPGRADE LOOP ==========")
 
 while true do
@@ -46,8 +47,9 @@ while true do
     local data = getData()
 
     if not data then
-        warn("[STOP] Data player tidak ditemukan")
-        break
+        warn("[WAIT] Data belum tersedia, mencoba lagi...")
+        task.wait(CHECK_DELAY)
+        continue
     end
 
     local queue = {}
@@ -65,23 +67,20 @@ while true do
     print("[HERO DUPES]", #queue)
 
     if #queue == 0 then
-        print("[STOP] Semua dupe sudah habis")
-        break
+        print("[WAIT] Tidak ada dupe. Menunggu dupe baru...")
+        task.wait(CHECK_DELAY)
+        continue
     end
-
-    local cycleFailed = false
 
     for _, key in ipairs(queue) do
         print("--------------------------------")
         print("[HERO]", key)
 
         while true do
-            -- Ambil data terbaru
             data = getData()
 
             if not data then
-                warn("[ERROR] Data tidak ditemukan")
-                cycleFailed = true
+                warn("[WAIT] Data tidak ditemukan")
                 break
             end
 
@@ -99,14 +98,12 @@ while true do
             if not ok then
                 warn("[ERROR]", key, result)
                 totalFailed += 1
-                cycleFailed = true
                 break
             end
 
             if type(result) ~= "table" or result.ok ~= true then
                 warn("[GAGAL]", key, "Server menolak upgrade")
                 totalFailed += 1
-                cycleFailed = true
                 break
             end
 
@@ -121,21 +118,10 @@ while true do
 
             task.wait(DELAY)
         end
-
-        if cycleFailed then
-            break
-        end
     end
 
-    if cycleFailed then
-        warn("[STOP] Terjadi kegagalan upgrade")
-        break
-    end
+    print("[TOTAL UPGRADE]", totalUpgrades)
+    print("[TOTAL FAILED]", totalFailed)
 
     task.wait(CHECK_DELAY)
 end
-
-print("\n========== HASIL AKHIR ==========")
-print("Total upgrade:", totalUpgrades)
-print("Hero gagal:", totalFailed)
-print("========== SELESAI ==========")
