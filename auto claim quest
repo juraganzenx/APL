@@ -1,0 +1,26 @@
+
+--==================================================
+-- AUTO CLAIM ALL LOOP
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local Event = RS.Remotes.Claim
+
+local DELAY = 5
+
+print("========== AUTO CLAIM START ==========")
+
+while true do
+
+    local success, result = pcall(function()
+        return Event:InvokeServer("all")
+    end)
+
+    if success then
+        print("[CLAIM SUCCESS]", result)
+    else
+        warn("[CLAIM FAILED]", result)
+    end
+
+    task.wait(DELAY)
+end
