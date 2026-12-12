@@ -1,0 +1,196 @@
+
+    
+  
+--[[
+    MODERN HERO HUB
+    LocalScript untuk game yang memiliki struktur module/remote seperti script sumber.
+    Pasang sebagai LocalScript di StarterPlayerScripts atau jalankan di client yang mendukung
+    akses ke module UI game. Tombol menjalankan setiap fitur satu kali.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+--============================================================
+-- CONFIG
+--============================================================
+
+local CONFIG = {
+    RequestDelay = 0.45,
+    GearDelay = 0.5,
+    Theme = {
+        Background = Color3.fromRGB(14, 17, 25),
+        Panel = Color3.fromRGB(22, 27, 39),
+        Panel2 = Color3.fromRGB(29, 36, 51),
+        Accent = Color3.fromRGB(111, 92, 255),
+        Accent2 = Color3.fromRGB(65, 190, 170),
+        Text = Color3.fromRGB(239, 242, 250),
+        Muted = Color3.fromRGB(145, 155, 175),
+        Good = Color3.fromRGB(73, 205, 143),
+        Warn = Color3.fromRGB(255, 190, 80),
+        Bad = Color3.fromRGB(255, 100, 115),
+    }
+}
+
+local RS = ReplicatedStorage
+local UI = require(RS:WaitForChild("Client"):WaitForChild("UI"))
+local Defs = require(RS:WaitForChild("Shared"):WaitForChild("Defs"))
+local Meta = require(RS:WaitForChild("Shared"):WaitForChild("Meta"))
+
+local Remotes = RS:WaitForChild("Remotes")
+local GearRemote = Remotes:WaitForChild("Gear")
+local LevelRemote = Remotes:WaitForChild("Level")
+local EvolveRemote = Remotes:WaitForChild("Evolve")
+
+local running = {}
+local logLines = {}
+local selectedTab = "Dashboard"
+
+--============================================================
+-- DATA ACCESS
+--============================================================
+
+local function GetUpvalues(fn)
+    if type(fn) ~= "function" then return nil end
+    local getter = (debug and debug.getupvalues) or getupvalues
+    if type(getter) ~= "function" then return nil end
+    local ok, values = pcall(getter, fn)
+    if ok and type(values) == "table" then return values end
+    return nil
+end
+
+local function GetData(predicate)
+    predicate = predicate or function(value)
+        return type(value) == "table"
+    end
+
+    if type(UI.Data) == "function" then
+        local ok, value = pcall(function()
+            return UI.Data()
+        end)
+        if ok and predicate(value) then return value end
+    end
+
+    local values = GetUpvalues(UI.OnData)
+    if values then
+        for _, value in pairs(values) do
+            if predicate(value) then return value end
+        end
+    end
+    return nil
+end
+
+local function GetOwnedData()
+    return GetData(function(d)
+        return type(d) == "table" and type(d.owned) == "table"
+    end)
+end
+
+local function GetGearData()
+    return GetData(function(d)
+        return type(d) == "table"
+            and type(d.team) == "table"
+            and type(d.gear) == "table"
+            and type(d.equip) == "table"
+    end)
+end
+
+--============================================================
+-- UI HELPERS
+--============================================================
+
+local old = PlayerGui:FindFirstChild("ModernHeroHub")
+if old then old:Destroy() end
+
+local function make(className, props, parent)
+    local obj = Instance.new(className)
+    for key, value in pairs(props or {}) do
+        obj[key] = value
+    end
+    obj.Parent = parent
+    return obj
+end
+
+local function corner(parent, radius)
+    make("UICorner", {CornerRadius = UDim.new(0, radius or 10)}, parent)
+end
+
+local function stroke(parent, color, transparency)
+    make("UIStroke", {
+        Color = color or CONFIG.Theme.Panel2,
+        Transparency = transparency or 0,
+        Thickness = 1
+    }, parent)
+end
+
+local function padding(parent, amount)
+    make("UIPadding", {
+        PaddingTop = UDim.new(0, amount),
+        PaddingBottom = UDim.new(0, amount),
+        PaddingLeft = UDim.new(0, amount),
+        PaddingRight = UDim.new(0, amount)
+    }, parent)
+end
+
+local Gui = make("ScreenGui", {
+    Name = "ModernHeroHub",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+}, PlayerGui)
+
+local Main = make("Frame", {
+    Name = "Main",
+    Size = UDim2.fromOffset(680, 490),
+    Position = UDim2.new(0.5, -340, 0.5, -245),
+    BackgroundColor3 = CONFIG.Theme.Background,
+    BorderSizePixel = 0
+}, Gui)
+corner(Main, 16)
+stroke(Main, Color3.fromRGB(68, 76, 105), 0.25)
+
+local Scale = make("UIScale", {Scale = 1}, Main)
+local function updateScale()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+    Scale.Scale = math.clamp(math.min(viewport.X / 760, viewport.Y / 570), 0.65, 1)
+end
+updateScale()
+if workspace.CurrentCamera then
+    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+end
+
+local Header = make("Frame", {
+    Size = UDim2.new(1, 0, 0, 62),
+    BackgroundColor3 = CONFIG.Theme.Panel,
+    BorderSizePixel = 0
+}, Main)
+corner(Header, 16)
+
+make("Frame", {
+    Position = UDim2.new(0, 0, 1, -16),
+    Size = UDim2.new(1, 0, 0, 16),
+    BackgroundColor3 = CONFIG.Theme.Panel,
+    BorderSizePixel = 0
+}, Header)
+
+make("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(20, 9),
+    Size = UDim2.new(1, -90, 0, 25),
+    Font = Enum.Font.GothamBold,
+    Text = "HERO HUB",
+    TextSize = 19,
+    TextColor3 = CONFIG.Theme.Text,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, Header)
+
+make("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(21, 34),
+
