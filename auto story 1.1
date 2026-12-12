@@ -1,7 +1,7 @@
 
---==================================================
--- AUTO STORY FARM LEVEL 10-59
--- AUTO CONTINUE AFTER LEVEL UP / EXP RESET
+--================================================== +raid
+-- AUTO STORY LEVEL 10-59
+-- AUTO RAID GUN LEVEL 50+
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -10,15 +10,17 @@ local UI = require(RS.Client.UI)
 local Remotes = RS:WaitForChild("Remotes")
 local Setting = Remotes:WaitForChild("Setting")
 local Story = Remotes:WaitForChild("Story")
+local Raid = Remotes:WaitForChild("Raid")
 
 -- CONFIGURATION
 local EXP_INTERVAL = 24
 local MIN_LEVEL = 10
-local TARGET_LEVEL = 60
+local TARGET_LEVEL = 50
 local CHECK_DELAY = 0.3
 
 local RUNNING = true
 local busy = false
+local RAID_MODE = false
 
 --==================================================
 -- GET PLAYER DATA
@@ -63,20 +65,10 @@ end
 local function GetStats()
     local data = GetData()
 
-    if not data then
-        return nil
-    end
+    if not data then return nil end
 
-    local level = FindValue(data, {
-        "level",
-        "lvl"
-    })
-
-    local exp = FindValue(data, {
-        "exp",
-        "xp",
-        "experience"
-    })
+    local level = FindValue(data, {"level", "lvl"})
+    local exp = FindValue(data, {"exp", "xp", "experience"})
 
     return level, exp
 end
@@ -86,9 +78,7 @@ end
 --==================================================
 
 local function StartStory()
-    if busy or not RUNNING then
-        return
-    end
+    if busy or not RUNNING then return end
 
     busy = true
 
@@ -104,41 +94,122 @@ local function StartStory()
 end
 
 --==================================================
+-- GET GEMS
+--==================================================
+
+local function GetGems()
+    local data = GetData()
+
+    if not data then return nil end
+
+    return tonumber(data.gems) or 0
+end
+
+--==================================================
+-- AUTO RAID MODE
+--==================================================
+
+local function StartRaidMode()
+    if RAID_MODE then return end
+
+    RAID_MODE = true
+    RUNNING = false
+
+    print("[AUTO RAID] Level 50 reached!")
+    print("[AUTO RAID] Starting Gems monitor...")
+
+    task.spawn(function()
+
+        local lastGems = GetGems()
+
+        if lastGems == nil then
+            warn("[AUTO RAID] Gems not found.")
+            return
+        end
+
+        print("[AUTO RAID] Initial Gems:", lastGems)
+
+        while RAID_MODE do
+            task.wait(0.3)
+
+            local gems = GetGems()
+
+            if gems == nil then
+                continue
+            end
+
+            if gems > lastGems then
+                print(
+                    "[AUTO RAID] Gems increased:",
+                    lastGems,
+                    "->",
+                    gems
+                )
+
+                lastGems = gems
+
+                local ok, err = pcall(function()
+
+                    Raid:InvokeServer("back")
+                    task.wait(0.3)
+
+                    Raid:InvokeServer("create", 1, "raid_gun")
+                    task.wait(0.3)
+
+                    Raid:InvokeServer("start", nil, nil)
+
+                end)
+
+                if not ok then
+                    warn("[AUTO RAID] Error:", err)
+                end
+
+            else
+                lastGems = gems
+            end
+        end
+    end)
+end
+
+--==================================================
 -- INITIAL CHECK
 --==================================================
 
 local level, exp = GetStats()
 
 if not level or not exp then
-    warn("[AUTO STORY] Level / EXP not found.")
+    warn("[AUTO] Level / EXP not found.")
     return
 end
 
-print("[AUTO STORY] Level:", level)
-print("[AUTO STORY] EXP:", exp)
+print("[AUTO] Level:", level)
+print("[AUTO] EXP:", exp)
 
-if level < MIN_LEVEL then
-    warn("[AUTO STORY] Level below 10. Script stopped.")
-    return
-end
-
+-- LEVEL 50+
 if level >= TARGET_LEVEL then
-    print("[AUTO STORY] Target level already reached.")
+    StartRaidMode()
     return
 end
 
--- ENABLE STORY AUTO
+-- BELOW LEVEL 10
+if level < MIN_LEVEL then
+    warn("[AUTO] Level below 10. Script stopped.")
+    return
+end
+
+--==================================================
+-- START STORY FARM
+--==================================================
+
 Setting:FireServer("storyAuto", true)
 
--- SAVE INITIAL STATS
 local lastExp = exp
 local lastLevel = level
 
--- START FIRST STORY
 StartStory()
 
 --==================================================
--- MAIN LOOP
+-- MAIN STORY LOOP
 --==================================================
 
 while RUNNING do
@@ -151,15 +222,15 @@ while RUNNING do
         continue
     end
 
-    -- STOP AT LEVEL 60
+    -- LEVEL 50: SWITCH TO RAID
     if currentLevel >= TARGET_LEVEL then
-        print("[AUTO STORY] Level 60 reached. Stopping.")
+        print("[AUTO] Switching to RAID MODE")
 
-        RUNNING = false
+        StartRaidMode()
         break
     end
 
-    -- LEVEL UP DETECTED
+    -- LEVEL UP
     if currentLevel > lastLevel then
 
         print(
@@ -174,7 +245,7 @@ while RUNNING do
 
         StartStory()
 
-    -- EXP RESET DETECTED
+    -- EXP RESET
     elseif currentExp < lastExp then
 
         print(
@@ -192,7 +263,7 @@ while RUNNING do
     elseif currentExp >= lastExp + EXP_INTERVAL then
 
         print(
-            "[AUTO STORY] EXP increased:",
+            "[AUTO STORY] EXP Increased:",
             lastExp,
             "->",
             currentExp
@@ -204,4 +275,4 @@ while RUNNING do
     end
 end
 
-print("[AUTO STORY] Loop stopped.")
+print("[AUTO] Story loop stopped.")
