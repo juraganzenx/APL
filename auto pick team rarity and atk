@@ -28,7 +28,8 @@ local LOOP_DELAY = 10
 local PRIORITY_HERO = {
     "thunder",
     "boar",
-    "scientist"
+    "tempest",
+    "flamemask"
 }
 
 local lastTeam = nil
