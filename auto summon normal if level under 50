@@ -1,106 +1,60 @@
-
+--SEKARANG SUMMON FLAMEMASK DAN TEMPEST DOANG TAPI KALO UDAH +5 GK SUMMON LAGI
 local RS = game:GetService("ReplicatedStorage")
-
 local UI = require(RS.Client.UI)
-local Defs = require(RS.Shared.Defs)
-
 local Roll = RS.Remotes.Roll
 
-local CHECK_DELAY = 5
-local SUMMON_DELAY = 0.5
 local MIN_GEMS = 12000
-local TARGET_VALUE = 6 --awalnya5
+local TARGET_VALUE = 5
+local DELAY = 0.5
 
-local hero1 = "tempest"
-local hero2 = "flamemask"
+local function GetData()
+    local ok, data = pcall(function()
+        return UI.Data()
+    end)
 
-local running = true
-
---==================================================
--- GET PLAYER DATA
---==================================================
-
-local function getData()
-    local data
-
-    if type(UI.Data) == "function" then
-        local ok, result = pcall(UI.Data)
-
-        if ok and type(result) == "table" then
-            data = result
-        end
+    if ok and type(data) == "table" then
+        return data
     end
 
-    if not data and type(UI.OnData) == "function" then
-        local getups = (debug and debug.getupvalues) or getupvalues
+    -- Fallback mengambil data dari UI.OnData
+    if type(UI.OnData) == "function" then
+        local success, upvalues = pcall(debug.getupvalues, UI.OnData)
 
-        if getups then
-            local ok, ups = pcall(getups, UI.OnData)
-
-            if ok then
-                for _, value in pairs(ups) do
-                    if type(value) == "table"
-                        and type(value.owned) == "table" then
-
-                        data = value
-                        break
-                    end
+        if success then
+            for _, value in pairs(upvalues) do
+                if type(value) == "table" and value.owned then
+                    return value
                 end
             end
         end
     end
 
-    return data
+    return nil
 end
 
---==================================================
--- CHECK HERO VALUE
---==================================================
+local function GetGems()
+    local data = GetData()
+    return data and (tonumber(data.gems) or 0) or 0
+end
 
-local function checkHeroes(data)
-    local needSummon = false
-    local checked = 0
+local function GetHeroValue(heroId)
+    local data = GetData()
 
-    for key, heroData in pairs(data.owned or {}) do
-        local char = Defs.Chars[key]
-
-        if char and tonumber(char.rarity)
-            and tonumber(char.rarity) <= 3 then
-
-            checked += 1
-
-            local value
-
-            if type(heroData) == "table" then
-                value = tonumber(heroData.value)
-            else
-                value = tonumber(heroData)
-            end
-
-            value = value or 0
-
-            print(
-                "[HERO]",
-                key,
-                "| Rarity:", char.rarity,
-                "| Value:", value
-            )
-
-            if value < TARGET_VALUE then
-                needSummon = true
-            end
-        end
+    if not data or type(data.owned) ~= "table" then
+        return 0
     end
 
-    return needSummon, checked
+    local hero = data.owned[heroId]
+
+    if type(hero) == "table" then
+        return tonumber(hero.value) or 0
+    end
+
+    return tonumber(hero) or 0
 end
 
---==================================================
--- SUMMON FUNCTION
---==================================================
-
-local function summon(heroId)
-    print("[SUMMON] Hero:", heroId, "| Amount: 10")
+local function Summon(heroId)
+    print("[SUMMON]", heroId)
 
     local ok, result = pcall(function()
         return Roll:InvokeServer(
@@ -113,77 +67,55 @@ local function summon(heroId)
     end)
 
     if ok then
-        print("[SUMMON SUCCESS]", heroId, result)
-        return true
+        print("[SUCCESS]", heroId, result)
     else
-        warn("[SUMMON FAILED]", heroId, result)
-        return false
+        warn("[FAILED]", heroId, result)
     end
 end
 
---==================================================
--- MAIN LOOP
---==================================================
+print("========== AUTO SUMMON START ==========")
 
-print("========== AUTO SUMMON LOOP ==========")
+while true do
+    local flameValue = GetHeroValue("flamemask")
+    local tempestValue = GetHeroValue("tempest")
 
-local cycle = 0
-local totalSummons = 0
-local totalFailed = 0
+    print("[VALUE] Flamemask:", flameValue, "| Tempest:", tempestValue)
 
-while running do
-    cycle += 1
-
-    print("\n========== CYCLE", cycle, "==========")
-
-    local data = getData()
-
-    if not data then
-        warn("[WAIT] Data belum tersedia")
-        task.wait(CHECK_DELAY)
-        continue
-    end
-
-    local gems = tonumber(data.gems) or 0
-
-    print("[GEMS]", gems)
-
-    if gems <= MIN_GEMS then
-        print("[WAIT] Gems belum mencukupi")
-        task.wait(CHECK_DELAY)
-        continue
-    end
-
-    local needSummon, checked = checkHeroes(data)
-
-    print("[HERO DIPERIKSA]", checked)
-
-    if not needSummon then
-        print("[STOP] Semua hero sudah Value 5")
-        running = false
+    if flameValue >= TARGET_VALUE and tempestValue >= TARGET_VALUE then
+        print("[STOP] Kedua hero sudah mencapai Value 5")
         break
     end
 
-    -- SUMMON HERO 1
-    if summon(hero1) then
-        totalSummons += 10
-    else
-        totalFailed += 1
+    local gems = GetGems()
+    print("[GEMS]", gems)
+
+    if gems < MIN_GEMS then
+        warn("[STOP] Gems kurang dari 12.000")
+        break
     end
 
-    task.wait(SUMMON_DELAY)
-
-    -- SUMMON HERO 2
-    if summon(hero2) then
-        totalSummons += 10
+    if flameValue < TARGET_VALUE then
+        Summon("flamemask")
+        task.wait(DELAY)
     else
-        totalFailed += 1
+        print("[SKIP] Flamemask sudah Value 5")
     end
 
-    print("[TOTAL SUMMON]", totalSummons)
-    print("[TOTAL FAILED]", totalFailed)
+    -- Periksa ulang gems dan value sebelum summon berikutnya
+    gems = GetGems()
+    tempestValue = GetHeroValue("tempest")
 
-    task.wait(CHECK_DELAY)
+    if gems < MIN_GEMS then
+        warn("[STOP] Gems kurang dari 12.000")
+        break
+    end
+
+    if tempestValue < TARGET_VALUE then
+        Summon("tempest")
+        task.wait(DELAY)
+    else
+        print("[SKIP] Tempest sudah Value 5")
+    end
 end
 
-print("========== AUTO SUMMON BERAKHIR ==========")
+print("========== AUTO SUMMON STOP ==========")
