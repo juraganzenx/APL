@@ -7,10 +7,18 @@ local Defs = require(RS.Shared.Defs)
 local Roll = RS.Remotes.Roll
 
 local CHECK_DELAY = 5
+local SUMMON_DELAY = 0.5
 local MIN_GEMS = 12000
-local TARGET_VALUE = 5
+local TARGET_VALUE = 6 --awalnya5
+
+local hero1 = "tempest"
+local hero2 = "flamemask"
 
 local running = true
+
+--==================================================
+-- GET PLAYER DATA
+--==================================================
 
 local function getData()
     local data
@@ -33,6 +41,7 @@ local function getData()
                 for _, value in pairs(ups) do
                     if type(value) == "table"
                         and type(value.owned) == "table" then
+
                         data = value
                         break
                     end
@@ -43,6 +52,10 @@ local function getData()
 
     return data
 end
+
+--==================================================
+-- CHECK HERO VALUE
+--==================================================
 
 local function checkHeroes(data)
     local needSummon = false
@@ -82,6 +95,36 @@ local function checkHeroes(data)
     return needSummon, checked
 end
 
+--==================================================
+-- SUMMON FUNCTION
+--==================================================
+
+local function summon(heroId)
+    print("[SUMMON] Hero:", heroId, "| Amount: 10")
+
+    local ok, result = pcall(function()
+        return Roll:InvokeServer(
+            10,
+            nil,
+            nil,
+            heroId,
+            "normal"
+        )
+    end)
+
+    if ok then
+        print("[SUMMON SUCCESS]", heroId, result)
+        return true
+    else
+        warn("[SUMMON FAILED]", heroId, result)
+        return false
+    end
+end
+
+--==================================================
+-- MAIN LOOP
+--==================================================
+
 print("========== AUTO SUMMON LOOP ==========")
 
 local cycle = 0
@@ -116,29 +159,25 @@ while running do
     print("[HERO DIPERIKSA]", checked)
 
     if not needSummon then
-        print("[WAIT] Semua hero sudah Value 5")
-        task.wait(CHECK_DELAY)
-        continue
+        print("[STOP] Semua hero sudah Value 5")
+        running = false
+        break
     end
 
-    print("[SUMMON] Melakukan summon 50x...")
-
-    local ok, result = pcall(function()
-        return Roll:InvokeServer(
-            50,
-            nil,
-            nil,
-            nil,
-            "normal"
-        )
-    end)
-
-    if ok then
-        totalSummons += 50
-        print("[SUMMON SELESAI]", result)
+    -- SUMMON HERO 1
+    if summon(hero1) then
+        totalSummons += 10
     else
         totalFailed += 1
-        warn("[SUMMON GAGAL]", result)
+    end
+
+    task.wait(SUMMON_DELAY)
+
+    -- SUMMON HERO 2
+    if summon(hero2) then
+        totalSummons += 10
+    else
+        totalFailed += 1
     end
 
     print("[TOTAL SUMMON]", totalSummons)
