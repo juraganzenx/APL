@@ -1,6 +1,6 @@
 
 --==================================================
--- AUTO EQUIP GEAR - DPS OPTIMIZER LOOP
+-- AUTO EQUIP GEAR - ATK OPTIMIZER LOOP
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -42,6 +42,7 @@ local function GetData()
 
         if success then
             for _, value in pairs(values) do
+
                 if type(value) == "table"
                     and type(value.team) == "table"
                     and type(value.gear) == "table"
@@ -57,25 +58,14 @@ local function GetData()
 end
 
 --==================================================
--- DPS CALCULATION
+-- ATK CALCULATION
 --==================================================
 
-local function GetStats(gear)
+local function GetATK(gear)
 
     local s = gear and gear.s or {}
 
-    return {
-        atk = tonumber(s.atk) or 0,
-        sp = tonumber(s.sp) or 0,
-        critDmg = tonumber(s.critDmg) or 0
-    }
-end
-
-local function DPSScore(gear)
-
-    local s = GetStats(gear)
-
-    return s.atk * (1 + s.sp) * (1 + s.critDmg)
+    return tonumber(s.atk) or 0
 end
 
 --==================================================
@@ -137,7 +127,7 @@ local function Optimize()
 
                     print("[UNEQUIP INACTIVE]", hero, gearId)
 
-                    local success = pcall(function()
+                    local success, result = pcall(function()
                         return GearRemote:InvokeServer(
                             "unequip",
                             hero,
@@ -146,7 +136,7 @@ local function Optimize()
                     end)
 
                     if not success then
-                        warn("[AUTO GEAR] Unequip gagal:", hero)
+                        warn("[AUTO GEAR] Unequip gagal:", hero, result)
                     end
 
                     task.wait(DELAY)
@@ -201,12 +191,13 @@ local function Optimize()
         local equipped = data.equip[hero] or {}
         local heroTypes = {}
 
+        -- Hitung tipe gear yang sedang digunakan
         for slot = 1, SLOT_COUNT do
 
             local gearId = equipped[slot]
             local gear = gearId and data.gear[gearId]
 
-            if gear then
+            if gear and gear.t ~= nil then
                 heroTypes[gear.t] =
                     (heroTypes[gear.t] or 0) + 1
             end
@@ -223,14 +214,15 @@ local function Optimize()
                 and data.gear[currentId]
                 or nil
 
-            if currentGear then
+            -- Lepaskan tipe gear slot ini dari hitungan
+            if currentGear and currentGear.t ~= nil then
                 heroTypes[currentGear.t] =
                     math.max(0, (heroTypes[currentGear.t] or 0) - 1)
             end
 
             local bestId
             local bestGear
-            local bestScore = -math.huge
+            local bestATK = -math.huge
 
             for gearId, gear in pairs(data.gear) do
 
@@ -247,26 +239,34 @@ local function Optimize()
                     end
                 end
 
+                -- Satu hero tidak boleh memiliki tipe sama
                 local typeAvailable =
-                    (heroTypes[gear.t] or 0) == 0
+                    gear.t ~= nil
+                    and (heroTypes[gear.t] or 0) == 0
 
                 if available and typeAvailable then
 
-                    local valid
+                    local valid = false
 
                     if currentGear then
-                        valid = gear.t == currentGear.t
-                            and DPSScore(gear) > DPSScore(currentGear)
+
+                        -- Slot terisi: tipe sama dan ATK lebih tinggi
+                        valid =
+                            gear.t == currentGear.t
+                            and GetATK(gear) > GetATK(currentGear)
+
                     else
+
+                        -- Slot kosong: bebas memilih tipe
                         valid = true
                     end
 
                     if valid then
 
-                        local score = DPSScore(gear)
+                        local atk = GetATK(gear)
 
-                        if score > bestScore then
-                            bestScore = score
+                        if atk > bestATK then
+                            bestATK = atk
                             bestId = gearId
                             bestGear = gear
                         end
@@ -293,7 +293,7 @@ local function Optimize()
                     hero,
                     "Slot:", slot,
                     "New:", bestId,
-                    "DPS:", bestScore,
+                    "ATK:", bestATK,
                     "Old:", currentId or "EMPTY"
                 )
 
@@ -302,7 +302,13 @@ local function Optimize()
                 heroTypes[currentGear.t] =
                     (heroTypes[currentGear.t] or 0) + 1
 
-                print("[KEEP]", hero, currentId)
+                print(
+                    "[KEEP]",
+                    hero,
+                    currentId,
+                    "ATK:",
+                    GetATK(currentGear)
+                )
             end
         end
     end
@@ -326,7 +332,7 @@ local function Optimize()
 
         if plan.oldId and plan.oldId ~= "" then
 
-            local success = pcall(function()
+            local success, result = pcall(function()
                 return GearRemote:InvokeServer(
                     "unequip",
                     plan.hero,
@@ -336,7 +342,7 @@ local function Optimize()
 
             if not success then
                 canEquip = false
-                warn("[UNEQUIP FAILED]", plan.oldId)
+                warn("[UNEQUIP FAILED]", plan.oldId, result)
             end
 
             task.wait(DELAY)
@@ -373,7 +379,7 @@ end
 -- LOOP
 --==================================================
 
-print("========== AUTO GEAR LOOP START ==========")
+print("========== AUTO GEAR ATK LOOP START ==========")
 
 while running do
 
