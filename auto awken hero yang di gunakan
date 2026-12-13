@@ -57,7 +57,7 @@ local function AutoAwaken()
         local char = Defs.Chars[key]
 
         if char
-            and char.rarity >= 3
+            and char.rarity >= 2
             and not Defs.IsSecret(key)
             and data.evo[key] ~= true then
 
