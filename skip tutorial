@@ -1,0 +1,12 @@
+local RS = game:GetService("ReplicatedStorage")
+local Event = RS.Remotes.Tutorial
+
+pcall(function()
+    Event:InvokeServer("pull")
+end)
+
+task.wait(5)
+
+pcall(function()
+    Event:InvokeServer("done")
+end)
