@@ -58,7 +58,7 @@ local function Summon(heroId)
 
     local ok, result = pcall(function()
         return Roll:InvokeServer(
-            10,
+            50,
             nil,
             nil,
             heroId,
