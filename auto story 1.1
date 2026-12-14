@@ -1,7 +1,7 @@
 
---================================================== +raid
--- AUTO STORY LEVEL 10-59
--- AUTO RAID GUN LEVEL 50+
+--================================================== raid if tempest dan flamemask lvl 60
+-- AUTO STORY UNTIL FLAMEMASK & TEMPEST LEVEL 60
+-- THEN AUTO RAID GUN
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -15,7 +15,7 @@ local Raid = Remotes:WaitForChild("Raid")
 -- CONFIGURATION
 local EXP_INTERVAL = 24
 local MIN_LEVEL = 10
-local TARGET_LEVEL = 55
+local HERO_TARGET_LEVEL = 60
 local CHECK_DELAY = 0.3
 
 local RUNNING = true
@@ -34,13 +34,19 @@ local function GetData()
             return result
         end
     end
+
+    return nil
 end
 
 --==================================================
--- FIND LEVEL AND EXP
+-- FIND PLAYER LEVEL AND EXP
 --==================================================
 
 local function FindValue(tbl, names)
+    if type(tbl) ~= "table" then
+        return nil
+    end
+
     for k, v in pairs(tbl) do
         local key = tostring(k):lower()
 
@@ -67,10 +73,38 @@ local function GetStats()
 
     if not data then return nil end
 
-    local level = FindValue(data, {"level", "lvl"})
+    local level = tonumber(data.level)
     local exp = FindValue(data, {"exp", "xp", "experience"})
 
     return level, exp
+end
+
+--==================================================
+-- GET HERO LEVELS
+--==================================================
+
+local function GetHeroLevel(heroId)
+    local data = GetData()
+
+    if not data or type(data.lv) ~= "table" then
+        return 0
+    end
+
+    return tonumber(data.lv[heroId]) or 0
+end
+
+local function BothHeroesLevel60()
+    local flameLevel = GetHeroLevel("flamemask")
+    local tempestLevel = GetHeroLevel("tempest")
+
+    print(
+        "[HERO LEVEL]",
+        "Flamemask:", flameLevel,
+        "| Tempest:", tempestLevel
+    )
+
+    return flameLevel >= HERO_TARGET_LEVEL
+        and tempestLevel >= HERO_TARGET_LEVEL
 end
 
 --==================================================
@@ -115,11 +149,10 @@ local function StartRaidMode()
     RAID_MODE = true
     RUNNING = false
 
-    print("[AUTO RAID] Level 50 reached!")
+    print("[AUTO RAID] Both heroes reached Level 60!")
     print("[AUTO RAID] Starting Gems monitor...")
 
     task.spawn(function()
-
         local lastGems = GetGems()
 
         if lastGems == nil then
@@ -149,7 +182,6 @@ local function StartRaidMode()
                 lastGems = gems
 
                 local ok, err = pcall(function()
-
                     Raid:InvokeServer("back")
                     task.wait(0.3)
 
@@ -157,13 +189,11 @@ local function StartRaidMode()
                     task.wait(0.3)
 
                     Raid:InvokeServer("start", nil, nil)
-
                 end)
 
                 if not ok then
                     warn("[AUTO RAID] Error:", err)
                 end
-
             else
                 lastGems = gems
             end
@@ -178,22 +208,20 @@ end
 local level, exp = GetStats()
 
 if not level or not exp then
-    warn("[AUTO] Level / EXP not found.")
+    warn("[AUTO] Player Level / EXP not found.")
     return
 end
 
-print("[AUTO] Level:", level)
-print("[AUTO] EXP:", exp)
+print("[AUTO] Player Level:", level)
 
--- LEVEL 50+
-if level >= TARGET_LEVEL then
+-- Check hero levels first
+if BothHeroesLevel60() then
     StartRaidMode()
     return
 end
 
--- BELOW LEVEL 10
 if level < MIN_LEVEL then
-    warn("[AUTO] Level below 10. Script stopped.")
+    warn("[AUTO] Player level below 10. Script stopped.")
     return
 end
 
@@ -213,8 +241,16 @@ StartStory()
 --==================================================
 
 while RUNNING do
-
     task.wait(CHECK_DELAY)
+
+    -- Check both hero levels
+    if BothHeroesLevel60() then
+        print("[AUTO] Both heroes Level 60!")
+        print("[AUTO] Switching to RAID MODE")
+
+        StartRaidMode()
+        break
+    end
 
     local currentLevel, currentExp = GetStats()
 
@@ -222,19 +258,10 @@ while RUNNING do
         continue
     end
 
-    -- LEVEL 50: SWITCH TO RAID
-    if currentLevel >= TARGET_LEVEL then
-        print("[AUTO] Switching to RAID MODE")
-
-        StartRaidMode()
-        break
-    end
-
-    -- LEVEL UP
+    -- PLAYER LEVEL UP
     if currentLevel > lastLevel then
-
         print(
-            "[AUTO STORY] Level Up:",
+            "[AUTO STORY] Player Level Up:",
             lastLevel,
             "->",
             currentLevel
@@ -247,7 +274,6 @@ while RUNNING do
 
     -- EXP RESET
     elseif currentExp < lastExp then
-
         print(
             "[AUTO STORY] EXP Reset:",
             lastExp,
@@ -261,7 +287,6 @@ while RUNNING do
 
     -- NORMAL EXP INCREASE
     elseif currentExp >= lastExp + EXP_INTERVAL then
-
         print(
             "[AUTO STORY] EXP Increased:",
             lastExp,
