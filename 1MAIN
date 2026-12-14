@@ -15,7 +15,7 @@ end
 
 
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20awken%20hero%20yang%20di%20gunakan")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20quest")
+Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20code")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20pick%20team%20rarity%20and%20atk")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20summon%20normal%20if%20level%20under%2050")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20gear%20to%20%2B5")
@@ -25,4 +25,4 @@ Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/setti
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20story%201.1")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/skip%20tutorial")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20sell%20gear")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20code")
+Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20quest")
