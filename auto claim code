@@ -1,0 +1,53 @@
+
+local RS = game:GetService("ReplicatedStorage")
+local Event = RS.Remotes.Code
+
+local Codes = {
+    "310KCCU",
+    "200KCCU",
+    "150KCCU",
+    "100KCCU",
+    "50KCCU",
+    "40KCCU",
+    "60KCCU"
+}
+
+local function PrintTable(data, indent)
+    indent = indent or ""
+
+    if type(data) ~= "table" then
+        print(indent .. tostring(data))
+        return
+    end
+
+    for key, value in pairs(data) do
+        if type(value) == "table" then
+            print(indent .. tostring(key) .. " = {")
+            PrintTable(value, indent .. "  ")
+            print(indent .. "}")
+        else
+            print(indent .. tostring(key) .. " = " .. tostring(value))
+        end
+    end
+end
+
+for _, code in ipairs(Codes) do
+    print("\n===== CODE: " .. code .. " =====")
+
+    local success, result = pcall(function()
+        return Event:InvokeServer(code)
+    end)
+
+    print("SUCCESS:", success)
+    print("RESPONSE TYPE:", type(result))
+
+    if success then
+        PrintTable(result)
+    else
+        warn(result)
+    end
+
+    task.wait(5)
+end
+
+print("===== ALL CODES CHECKED =====")
