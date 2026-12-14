@@ -1,4 +1,4 @@
---SEKARANG SUMMON FLAMEMASK DAN TEMPEST DOANG TAPI KALO UDAH +5 GK SUMMON LAGI
+
 local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
 local Roll = RS.Remotes.Roll
@@ -16,7 +16,6 @@ local function GetData()
         return data
     end
 
-    -- Fallback mengambil data dari UI.OnData
     if type(UI.OnData) == "function" then
         local success, upvalues = pcall(debug.getupvalues, UI.OnData)
 
@@ -79,14 +78,21 @@ while true do
     local flameValue = GetHeroValue("flamemask")
     local tempestValue = GetHeroValue("tempest")
 
-    print("[VALUE] Flamemask:", flameValue, "| Tempest:", tempestValue)
+    print(
+        "[VALUE] Flamemask:", flameValue,
+        "| Tempest:", tempestValue
+    )
 
-    if flameValue >= TARGET_VALUE and tempestValue >= TARGET_VALUE then
-        print("[STOP] Kedua hero sudah mencapai Value 5")
+    -- Keduanya sudah mencapai target
+    if flameValue >= TARGET_VALUE
+        and tempestValue >= TARGET_VALUE then
+
+        print("[STOP] Kedua hero sudah Value 5")
         break
     end
 
     local gems = GetGems()
+
     print("[GEMS]", gems)
 
     if gems < MIN_GEMS then
@@ -94,6 +100,7 @@ while true do
         break
     end
 
+    -- SUMMON FLAMEMASK
     if flameValue < TARGET_VALUE then
         Summon("flamemask")
         task.wait(DELAY)
@@ -101,7 +108,7 @@ while true do
         print("[SKIP] Flamemask sudah Value 5")
     end
 
-    -- Periksa ulang gems dan value sebelum summon berikutnya
+    -- Periksa ulang setelah summon
     gems = GetGems()
     tempestValue = GetHeroValue("tempest")
 
@@ -110,6 +117,7 @@ while true do
         break
     end
 
+    -- SUMMON TEMPEST
     if tempestValue < TARGET_VALUE then
         Summon("tempest")
         task.wait(DELAY)
