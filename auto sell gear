@@ -5,6 +5,7 @@
 -- RARITY 4   : KEEP 10 PER NAME
 -- RARITY 5+  : KEEP ALL
 -- EQUIPPED   : NEVER SELL
+-- BATCH      : SELL EVERY 30 ITEMS
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -13,6 +14,7 @@ local GearRemote = RS.Remotes.Gear
 
 local CHECK_DELAY = 10
 local LEGENDARY_KEEP = 10
+local BATCH_SIZE = 30
 
 local running = true
 
@@ -71,10 +73,49 @@ local function GetEquipped(data)
 end
 
 --==================================================
--- SELL GEARS
+-- SELL BATCH
 --==================================================
 
-local function SellGears()
+local function SellBatch(sellIds)
+    if #sellIds < BATCH_SIZE then
+        return false
+    end
+
+    print("[AUTO SELL] Batch mencapai:", #sellIds)
+
+    local batch = {}
+
+    for i = 1, BATCH_SIZE do
+        batch[i] = sellIds[i]
+    end
+
+    local ok, result = pcall(function()
+        return GearRemote:InvokeServer(
+            "salvagemany",
+            batch
+        )
+    end)
+
+    if ok then
+        print("[AUTO SELL] Batch berhasil dikirim:", #batch)
+
+        -- Hapus hanya item batch yang sudah dikirim
+        for i = BATCH_SIZE, 1, -1 do
+            table.remove(sellIds, i)
+        end
+
+        return true
+    else
+        warn("[AUTO SELL] Gagal:", result)
+        return false
+    end
+end
+
+--==================================================
+-- COLLECT GEARS
+--==================================================
+
+local function CollectGears()
     local data = GetData()
 
     if not data or type(data.gear) ~= "table" then
@@ -87,27 +128,17 @@ local function SellGears()
     local sellIds = {}
     local legendaryByName = {}
 
-    -- Kumpulkan Legendary berdasarkan nama
+    -- Rarity 1-3 dan kumpulkan rarity 4
     for gearId, gear in pairs(data.gear) do
         if type(gear) == "table" then
             local rarity = tonumber(gear.r)
             local name = gear.t
 
-            -- Rarity 1-3: jual langsung jika tidak dipakai
             if rarity and rarity >= 1 and rarity <= 3 then
                 if not equipped[gearId] then
                     table.insert(sellIds, gearId)
-
-                    print(
-                        "[SELL]",
-                        gearId,
-                        name,
-                        "Rarity:",
-                        rarity
-                    )
                 end
 
-            -- Rarity 4: kumpulkan berdasarkan nama
             elseif rarity == 4 and name then
                 legendaryByName[name] =
                     legendaryByName[name] or {}
@@ -117,7 +148,7 @@ local function SellGears()
         end
     end
 
-    -- Sisakan 10 Legendary per nama
+    -- Rarity 4: keep 10 per nama
     for name, ids in pairs(legendaryByName) do
         local equippedCount = 0
         local available = {}
@@ -130,49 +161,31 @@ local function SellGears()
             end
         end
 
-        -- Total gear yang perlu dijual
         local sellCount = math.max(
             0,
             #ids - LEGENDARY_KEEP - equippedCount
         )
 
-        -- Jual hanya kelebihannya
         for i = 1, math.min(sellCount, #available) do
-            local gearId = available[i]
-
-            table.insert(sellIds, gearId)
-
-            print(
-                "[SELL LEGENDARY]",
-                gearId,
-                name,
-                "Total:",
-                #ids,
-                "Keep:",
-                LEGENDARY_KEEP
-            )
+            table.insert(sellIds, available[i])
         end
     end
 
-    -- Kirim permintaan jual
-    if #sellIds == 0 then
-        print("[AUTO SELL] Tidak ada gear untuk dijual")
-        return
-    end
+    --==================================================
+    -- BATCH PROCESS
+    --==================================================
 
-    print("[AUTO SELL] Total gear dijual:", #sellIds)
+    print(
+        "[AUTO SELL] Item siap dijual:",
+        #sellIds,
+        "/",
+        BATCH_SIZE
+    )
 
-    local ok, result = pcall(function()
-        return GearRemote:InvokeServer(
-            "salvagemany",
-            sellIds
-        )
-    end)
-
-    if ok then
-        print("[AUTO SELL] Request berhasil:", result)
+    if #sellIds >= BATCH_SIZE then
+        SellBatch(sellIds)
     else
-        warn("[AUTO SELL] Gagal:", result)
+        print("[AUTO SELL] Menunggu item berikutnya...")
     end
 end
 
@@ -181,6 +194,6 @@ end
 --==================================================
 
 while running do
-    SellGears()
+    CollectGears()
     task.wait(CHECK_DELAY)
 end
