@@ -1,28 +1,1988 @@
-local function Execute(url)
-    task.spawn(function()
-        local ok, err = pcall(function()
-            loadstring(game:HttpGet(url, true))()
-        end)
+--============================================================
+-- APL ALL-IN-ONE (MERGED)
+-- Semua modul dari ZIP APL-main(1), dijalankan dari satu file.
+-- Remote InvokeServer/FireServer diantrekan agar tidak overlap.
+--============================================================
 
-        if not ok then
-            warn(err)
-        end
-    end)
+local RS = game:GetService("ReplicatedStorage")
+
+--============================================================
+-- GLOBAL REMOTE QUEUE
+-- Satu remote request selesai sebelum request berikutnya dimulai.
+--============================================================
+local RemoteBusy = false
+local RemoteQueueCount = 0
+
+local function CallRemote(remote, method, ...)
+    local args = table.pack(...)
+    RemoteQueueCount += 1
+
+    while RemoteBusy do
+        task.wait(0.05)
+    end
+
+    RemoteBusy = true
+    local result = table.pack(pcall(function()
+        return remote[method](remote, table.unpack(args, 1, args.n))
+    end))
+    RemoteBusy = false
+    RemoteQueueCount -= 1
+
+    if not result[1] then
+        error(result[2], 0)
+    end
+
+    return table.unpack(result, 2, result.n)
 end
 
+print("================================================")
+print("[APL ALL-IN-ONE] Starting modules...")
+print("[APL ALL-IN-ONE] Global remote queue enabled")
+print("================================================")
 
 
+--============================================================
+-- MODULE 1: auto awken hero yang di gunakan
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
 
+        -- AUTO AWAKEN LOOP
+        -- Legendary ke atas
+        -- Tidak termasuk Secret
+        -- Hanya hero yang belum awakened dan memenuhi syarat
 
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20awken%20hero%20yang%20di%20gunakan")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20code")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20pick%20team%20rarity%20and%20atk")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20summon%20normal%20if%20level%20under%2050")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20gear%20to%20%2B5")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20hero%20jadi%20%2B")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20use%20best%20atk%20gear")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/settingan%20low")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20story%201.1")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/skip%20tutorial")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20sell%20gear")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20quest")
+        local RS = game:GetService("ReplicatedStorage")
+
+        local UI = require(RS.Client.UI)
+        local Defs = require(RS.Shared.Defs)
+
+        local Evolve = RS.Remotes.Evolve
+
+        local LOOP_DELAY = 5
+        local RUNNING = true
+
+        local function GetData()
+            if type(UI.Data) == "function" then
+                local ok, result = pcall(UI.Data)
+
+                if ok and type(result) == "table" then
+                    return result
+                end
+            end
+
+            if type(UI.OnData) == "function" then
+                local ok, upvalues = pcall(function()
+                    return debug.getupvalues(UI.OnData)
+                end)
+
+                if ok and type(upvalues) == "table" then
+                    for _, value in pairs(upvalues) do
+                        if type(value) == "table"
+                            and type(value.owned) == "table"
+                            and type(value.evo) == "table" then
+                            return value
+                        end
+                    end
+                end
+            end
+
+            return nil
+        end
+
+        local function AutoAwaken()
+            local data = GetData()
+
+            if not data then
+                warn("[AUTO AWAKEN] Data tidak ditemukan!")
+                return
+            end
+
+            local candidates = {}
+
+            -- Cari hero yang siap awakening
+            for key in pairs(data.owned or {}) do
+                local char = Defs.Chars[key]
+
+                if char
+                    and char.rarity >= 1
+                    and not Defs.IsSecret(key)
+                    and data.evo[key] ~= true then
+
+                    local req = Defs.AwakenReq(key)
+                    local canAwaken, reason = Defs.CanAwaken(data, key)
+
+                    if req and canAwaken then
+                        table.insert(candidates, key)
+                    end
+                end
+            end
+
+            print("--------------------------------")
+            print("[AUTO AWAKEN] Hero siap:", #candidates)
+            print("--------------------------------")
+
+            local success = 0
+            local failed = 0
+
+            for _, key in ipairs(candidates) do
+                if not RUNNING then
+                    break
+                end
+
+                print("[AWAKENING]", key)
+
+                local ok, result = pcall(function()
+                    return CallRemote(Evolve, "InvokeServer", key)
+                end)
+
+                if ok and type(result) == "table" and result.ok then
+                    success += 1
+                    print("[BERHASIL]", key)
+                else
+                    failed += 1
+
+                    local message = ok and type(result) == "table"
+                        and (result.msg or "Ditolak server")
+                        or tostring(result)
+
+                    warn("[GAGAL]", key, message)
+                end
+
+                task.wait(0.5)
+            end
+
+            print("--------------------------------")
+            print("[AUTO AWAKEN] Putaran selesai")
+            print("Berhasil:", success)
+            print("Gagal:", failed)
+            print("--------------------------------")
+        end
+
+        -- LOOP UTAMA
+        task.spawn(function()
+            while RUNNING do
+                AutoAwaken()
+
+                print("[AUTO AWAKEN] Menunggu", LOOP_DELAY, "detik...")
+                task.wait(LOOP_DELAY)
+            end
+        end)
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto awken hero yang di gunakan: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto awken hero yang di gunakan")
+    end
+end)
+
+--============================================================
+-- MODULE 2: auto claim code
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        local RS = game:GetService("ReplicatedStorage")
+        local Event = RS.Remotes.Code
+
+        local Codes = {
+            "310KCCU",
+            "200KCCU",
+            "150KCCU",
+            "100KCCU",
+            "50KCCU",
+            "40KCCU",
+            "60KCCU"
+        }
+
+        local function PrintTable(data, indent)
+            indent = indent or ""
+
+            if type(data) ~= "table" then
+                print(indent .. tostring(data))
+                return
+            end
+
+            for key, value in pairs(data) do
+                if type(value) == "table" then
+                    print(indent .. tostring(key) .. " = {")
+                    PrintTable(value, indent .. "  ")
+                    print(indent .. "}")
+                else
+                    print(indent .. tostring(key) .. " = " .. tostring(value))
+                end
+            end
+        end
+
+        for _, code in ipairs(Codes) do
+            print("\n===== CODE: " .. code .. " =====")
+
+            local success, result = pcall(function()
+                return CallRemote(Event, "InvokeServer", code)
+            end)
+
+            print("SUCCESS:", success)
+            print("RESPONSE TYPE:", type(result))
+
+            if success then
+                PrintTable(result)
+            else
+                warn(result)
+            end
+
+            task.wait(5)
+        end
+
+        print("===== ALL CODES CHECKED =====")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto claim code: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto claim code")
+    end
+end)
+
+--============================================================
+-- MODULE 3: auto claim quest
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        --==================================================
+        -- AUTO CLAIM ALL LOOP
+        --==================================================
+
+        local RS = game:GetService("ReplicatedStorage")
+        local Event = RS.Remotes.Claim
+
+        local DELAY = 5
+
+        print("========== AUTO CLAIM START ==========")
+
+        while true do
+
+            local success, result = pcall(function()
+                return CallRemote(Event, "InvokeServer", "all")
+            end)
+
+            if success then
+                print("[CLAIM SUCCESS]", result)
+            else
+                warn("[CLAIM FAILED]", result)
+            end
+
+            task.wait(DELAY)
+        end
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto claim quest: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto claim quest")
+    end
+end)
+
+--============================================================
+-- MODULE 4: auto pick team rarity and atk
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        --==================================================
+        -- AUTO PICK BEST HERO
+        -- PRIORITY HERO + RARITY + ATK LOOP
+        --==================================================
+
+        local RS = game:GetService("ReplicatedStorage")
+
+        local UI = require(RS.Client.UI)
+        local Defs = require(RS.Shared.Defs)
+        local Net = require(RS.Shared.Net)
+
+        local getups = (debug and debug.getupvalues) or getupvalues
+
+        if not getups then
+            warn("[AUTO PICK] getupvalues tidak tersedia")
+            return
+        end
+
+        --==================================================
+        -- CONFIG
+        --==================================================
+
+        local TEAM_SIZE = Defs.TeamSize or 4
+        local LOOP_DELAY = 10
+
+        -- HERO PRIORITY
+        local PRIORITY_HERO = {
+            "tempest",
+            "flamemask",
+            "thunder",
+            "boar"
+    
+    
+        }
+
+        local lastTeam = nil
+
+        --==================================================
+        -- GET DATA
+        --==================================================
+
+        local function GetData()
+
+            local success, upvalues = pcall(getups, UI.OnData)
+
+            if not success then
+                return nil
+            end
+
+            for _, value in pairs(upvalues) do
+
+                if type(value) == "table"
+                    and type(value.owned) == "table" then
+
+                    return value
+                end
+            end
+
+            return nil
+        end
+
+        --==================================================
+        -- COMPARE TEAM
+        --==================================================
+
+        local function SameTeam(a, b)
+
+            if not a or not b then
+                return false
+            end
+
+            if #a ~= #b then
+                return false
+            end
+
+            for i = 1, #a do
+
+                if a[i] ~= b[i] then
+                    return false
+                end
+
+            end
+
+            return true
+        end
+
+        --==================================================
+        -- MAIN LOOP
+        --==================================================
+
+        print("========== AUTO PICK LOOP START ==========")
+
+        while true do
+
+            print("\n========== NEW SCAN ==========")
+
+            local data = GetData()
+
+            if not data then
+                warn("[AUTO PICK] Data hero tidak ditemukan")
+                task.wait(LOOP_DELAY)
+                continue
+            end
+
+            local heroes = {}
+            local ownedLookup = {}
+
+            --==============================================
+            -- SCAN ALL OWNED HEROES
+            --==============================================
+
+            for heroId, ownedData in pairs(data.owned) do
+
+                local def = Defs.Chars[heroId]
+
+                if def then
+
+                    local hero = {
+                        id = heroId,
+                        name = def.name or heroId,
+                        rarity = tonumber(def.rarity) or 0,
+                        atk = tonumber(def.atk) or 0
+                    }
+
+                    table.insert(heroes, hero)
+                    ownedLookup[heroId] = hero
+
+                end
+
+            end
+
+            --==============================================
+            -- SORT RARITY + ATK
+            --==============================================
+
+            table.sort(heroes, function(a, b)
+
+                if a.rarity ~= b.rarity then
+                    return a.rarity > b.rarity
+                end
+
+                if a.atk ~= b.atk then
+                    return a.atk > b.atk
+                end
+
+                return tostring(a.id) < tostring(b.id)
+
+            end)
+
+            --==============================================
+            -- BUILD BEST TEAM
+            --==============================================
+
+            local bestTeam = {}
+            local selected = {}
+
+            -- PRIORITY HERO FIRST
+
+            print("========== PRIORITY HERO ==========")
+
+            for _, heroId in ipairs(PRIORITY_HERO) do
+
+                if #bestTeam >= TEAM_SIZE then
+                    break
+                end
+
+                local hero = ownedLookup[heroId]
+
+                if hero and not selected[heroId] then
+
+                    table.insert(bestTeam, heroId)
+                    selected[heroId] = true
+
+                    print(
+                        "[PRIORITY]",
+                        hero.name,
+                        "| ID:",
+                        hero.id
+                    )
+
+                else
+
+                    print("[NOT OWNED]", heroId)
+
+                end
+
+            end
+
+            --==============================================
+            -- AUTO FILL REMAINING SLOTS
+            --==============================================
+
+            print("========== AUTO FILL ==========")
+
+            for _, hero in ipairs(heroes) do
+
+                if #bestTeam >= TEAM_SIZE then
+                    break
+                end
+
+                if not selected[hero.id] then
+
+                    table.insert(bestTeam, hero.id)
+                    selected[hero.id] = true
+
+                    print(
+                        "[AUTO FILL]",
+                        hero.name,
+                        "| RARITY:",
+                        hero.rarity,
+                        "| ATK:",
+                        hero.atk
+                    )
+
+                end
+
+            end
+
+            --==============================================
+            -- SEND TEAM
+            --==============================================
+
+            if #bestTeam == 0 then
+
+                warn("[AUTO PICK] Tidak ada hero")
+
+            else
+
+                print("========== FINAL TEAM ==========")
+
+                for i, id in ipairs(bestTeam) do
+                    print("Slot", i, ":", id)
+                end
+
+                if not SameTeam(bestTeam, lastTeam) then
+
+                    print("[AUTO PICK] Team berubah, mengirim SetTeam...")
+
+                    local sent, err = pcall(function()
+
+                        CallRemote(Net.Event("SetTeam"), "FireServer", bestTeam)
+
+                    end)
+
+                    if sent then
+
+                        lastTeam = table.clone(bestTeam)
+
+                        print("[SUCCESS] SetTeam request dikirim")
+                        print("Team:", table.concat(bestTeam, ", "))
+
+                    else
+
+                        warn("[FAILED]", err)
+
+                    end
+
+                else
+
+                    print("[SKIP] Team masih sama")
+
+                end
+
+            end
+
+            task.wait(LOOP_DELAY)
+
+        end
+
+        print("========== AUTO PICK LOOP STOP ==========")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto pick team rarity and atk: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto pick team rarity and atk")
+    end
+end)
+
+--============================================================
+-- MODULE 5: auto sell gear
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        --==================================================
+        -- AUTO SELL GEAR
+        -- RARITY 1-3 : SELL ALL
+        -- RARITY 4   : KEEP 10 PER NAME
+        -- RARITY 5+  : KEEP ALL
+        -- EQUIPPED   : NEVER SELL
+        --==================================================
+
+        local RS = game:GetService("ReplicatedStorage")
+        local UI = require(RS.Client.UI)
+        local GearRemote = RS.Remotes.Gear
+
+        local CHECK_DELAY = 10
+        local LEGENDARY_KEEP = 10
+
+        local running = true
+
+        --==================================================
+        -- GET DATA
+        --==================================================
+
+        local function GetData()
+            if type(UI.Data) == "function" then
+                local ok, result = pcall(UI.Data)
+
+                if ok and type(result) == "table" then
+                    return result
+                end
+            end
+
+            local getups = (debug and debug.getupvalues) or getupvalues
+
+            if getups and type(UI.OnData) == "function" then
+                local ok, values = pcall(getups, UI.OnData)
+
+                if ok then
+                    for _, value in pairs(values) do
+                        if type(value) == "table"
+                            and type(value.gear) == "table"
+                            and type(value.equip) == "table" then
+                            return value
+                        end
+                    end
+                end
+            end
+        end
+
+        --==================================================
+        -- GET EQUIPPED GEAR
+        --==================================================
+
+        local function GetEquipped(data)
+            local equipped = {}
+
+            if type(data.equip) ~= "table" then
+                return equipped
+            end
+
+            for _, slots in pairs(data.equip) do
+                if type(slots) == "table" then
+                    for _, gearId in pairs(slots) do
+                        if gearId then
+                            equipped[gearId] = true
+                        end
+                    end
+                end
+            end
+
+            return equipped
+        end
+
+        --==================================================
+        -- SELL GEARS
+        --==================================================
+
+        local function SellGears()
+            local data = GetData()
+
+            if not data or type(data.gear) ~= "table" then
+                warn("[AUTO SELL] Data gear tidak ditemukan")
+                return
+            end
+
+            local equipped = GetEquipped(data)
+
+            local sellIds = {}
+            local legendaryByName = {}
+
+            -- Kumpulkan Legendary berdasarkan nama
+            for gearId, gear in pairs(data.gear) do
+                if type(gear) == "table" then
+                    local rarity = tonumber(gear.r)
+                    local name = gear.t
+
+                    -- Rarity 1-3: jual langsung jika tidak dipakai
+                    if rarity and rarity >= 1 and rarity <= 3 then
+                        if not equipped[gearId] then
+                            table.insert(sellIds, gearId)
+
+                            print(
+                                "[SELL]",
+                                gearId,
+                                name,
+                                "Rarity:",
+                                rarity
+                            )
+                        end
+
+                    -- Rarity 4: kumpulkan berdasarkan nama
+                    elseif rarity == 4 and name then
+                        legendaryByName[name] =
+                            legendaryByName[name] or {}
+
+                        table.insert(legendaryByName[name], gearId)
+                    end
+                end
+            end
+
+            -- Sisakan 10 Legendary per nama
+            for name, ids in pairs(legendaryByName) do
+                local equippedCount = 0
+                local available = {}
+
+                for _, gearId in ipairs(ids) do
+                    if equipped[gearId] then
+                        equippedCount += 1
+                    else
+                        table.insert(available, gearId)
+                    end
+                end
+
+                -- Total gear yang perlu dijual
+                local sellCount = math.max(
+                    0,
+                    #ids - LEGENDARY_KEEP - equippedCount
+                )
+
+                -- Jual hanya kelebihannya
+                for i = 1, math.min(sellCount, #available) do
+                    local gearId = available[i]
+
+                    table.insert(sellIds, gearId)
+
+                    print(
+                        "[SELL LEGENDARY]",
+                        gearId,
+                        name,
+                        "Total:",
+                        #ids,
+                        "Keep:",
+                        LEGENDARY_KEEP
+                    )
+                end
+            end
+
+            -- Kirim permintaan jual
+            if #sellIds == 0 then
+                print("[AUTO SELL] Tidak ada gear untuk dijual")
+                return
+            end
+
+            print("[AUTO SELL] Total gear dijual:", #sellIds)
+
+            local ok, result = pcall(function()
+                return CallRemote(GearRemote, "InvokeServer", 
+                    "salvagemany",
+                    sellIds
+                )
+            end)
+
+            if ok then
+                print("[AUTO SELL] Request berhasil:", result)
+            else
+                warn("[AUTO SELL] Gagal:", result)
+            end
+        end
+
+        --==================================================
+        -- MAIN LOOP
+        --==================================================
+
+        while running do
+            SellGears()
+            task.wait(CHECK_DELAY)
+        end
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto sell gear: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto sell gear")
+    end
+end)
+
+--============================================================
+-- MODULE 6: auto story 1.1
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        --================================================== raid if tempest dan flamemask lvl 60
+        -- AUTO STORY UNTIL FLAMEMASK & TEMPEST LEVEL 60
+        -- THEN AUTO RAID GUN
+        --==================================================
+
+        local RS = game:GetService("ReplicatedStorage")
+        local UI = require(RS.Client.UI)
+
+        local Remotes = RS:WaitForChild("Remotes")
+        local Setting = Remotes:WaitForChild("Setting")
+        local Story = Remotes:WaitForChild("Story")
+        local Raid = Remotes:WaitForChild("Raid")
+
+        -- CONFIGURATION
+        local EXP_INTERVAL = 24
+        local MIN_LEVEL = 10
+        local HERO_TARGET_LEVEL = 60
+        local CHECK_DELAY = 0.3
+
+        local RUNNING = true
+        local busy = false
+        local RAID_MODE = false
+
+        --==================================================
+        -- GET PLAYER DATA
+        --==================================================
+
+        local function GetData()
+            if type(UI.Data) == "function" then
+                local ok, result = pcall(UI.Data)
+
+                if ok and type(result) == "table" then
+                    return result
+                end
+            end
+
+            return nil
+        end
+
+        --==================================================
+        -- FIND PLAYER LEVEL AND EXP
+        --==================================================
+
+        local function FindValue(tbl, names)
+            if type(tbl) ~= "table" then
+                return nil
+            end
+
+            for k, v in pairs(tbl) do
+                local key = tostring(k):lower()
+
+                for _, name in ipairs(names) do
+                    if key == name and type(v) == "number" then
+                        return v
+                    end
+                end
+            end
+
+            for _, v in pairs(tbl) do
+                if type(v) == "table" then
+                    local result = FindValue(v, names)
+
+                    if result ~= nil then
+                        return result
+                    end
+                end
+            end
+        end
+
+        local function GetStats()
+            local data = GetData()
+
+            if not data then return nil end
+
+            local level = tonumber(data.level)
+            local exp = FindValue(data, {"exp", "xp", "experience"})
+
+            return level, exp
+        end
+
+        --==================================================
+        -- GET HERO LEVELS
+        --==================================================
+
+        local function GetHeroLevel(heroId)
+            local data = GetData()
+
+            if not data or type(data.lv) ~= "table" then
+                return 0
+            end
+
+            return tonumber(data.lv[heroId]) or 0
+        end
+
+        local function BothHeroesLevel60()
+            local flameLevel = GetHeroLevel("flamemask")
+            local tempestLevel = GetHeroLevel("tempest")
+
+            print(
+                "[HERO LEVEL]",
+                "Flamemask:", flameLevel,
+                "| Tempest:", tempestLevel
+            )
+
+            return flameLevel >= HERO_TARGET_LEVEL
+                and tempestLevel >= HERO_TARGET_LEVEL
+        end
+
+        --==================================================
+        -- START STORY
+        --==================================================
+
+        local function StartStory()
+            if busy or not RUNNING then return end
+
+            busy = true
+
+            print("[AUTO STORY] Starting story...")
+
+            local ok, result = pcall(function()
+                return CallRemote(Story, "InvokeServer", "start", 1, 1)
+            end)
+
+            print("[AUTO STORY] Result:", ok, result)
+
+            busy = false
+        end
+
+        --==================================================
+        -- GET GEMS
+        --==================================================
+
+        local function GetGems()
+            local data = GetData()
+
+            if not data then return nil end
+
+            return tonumber(data.gems) or 0
+        end
+
+        --==================================================
+        -- AUTO RAID MODE
+        --==================================================
+
+        local function StartRaidMode()
+            if RAID_MODE then return end
+
+            RAID_MODE = true
+            RUNNING = false
+
+            print("[AUTO RAID] Both heroes reached Level 60!")
+            print("[AUTO RAID] Starting Gems monitor...")
+
+            task.spawn(function()
+                local lastGems = GetGems()
+
+                if lastGems == nil then
+                    warn("[AUTO RAID] Gems not found.")
+                    return
+                end
+
+                print("[AUTO RAID] Initial Gems:", lastGems)
+
+                while RAID_MODE do
+                    task.wait(0.3)
+
+                    local gems = GetGems()
+
+                    if gems == nil then
+                        continue
+                    end
+
+                    if gems > lastGems then
+                        print(
+                            "[AUTO RAID] Gems increased:",
+                            lastGems,
+                            "->",
+                            gems
+                        )
+
+                        lastGems = gems
+
+                        local ok, err = pcall(function()
+                            CallRemote(Raid, "InvokeServer", "back")
+                            task.wait(0.3)
+
+                            CallRemote(Raid, "InvokeServer", "create", 1, "raid_gun")
+                            task.wait(0.3)
+
+                            CallRemote(Raid, "InvokeServer", "start", nil, nil)
+                        end)
+
+                        if not ok then
+                            warn("[AUTO RAID] Error:", err)
+                        end
+                    else
+                        lastGems = gems
+                    end
+                end
+            end)
+        end
+
+        --==================================================
+        -- INITIAL CHECK
+        --==================================================
+
+        local level, exp = GetStats()
+
+        if not level or not exp then
+            warn("[AUTO] Player Level / EXP not found.")
+            return
+        end
+
+        print("[AUTO] Player Level:", level)
+
+        -- Check hero levels first
+        if BothHeroesLevel60() then
+            StartRaidMode()
+            return
+        end
+
+        if level < MIN_LEVEL then
+            warn("[AUTO] Player level below 10. Script stopped.")
+            return
+        end
+
+        --==================================================
+        -- START STORY FARM
+        --==================================================
+
+        CallRemote(Setting, "FireServer", "storyAuto", true)
+
+        local lastExp = exp
+        local lastLevel = level
+
+        StartStory()
+
+        --==================================================
+        -- MAIN STORY LOOP
+        --==================================================
+
+        while RUNNING do
+            task.wait(CHECK_DELAY)
+
+            -- Check both hero levels
+            if BothHeroesLevel60() then
+                print("[AUTO] Both heroes Level 60!")
+                print("[AUTO] Switching to RAID MODE")
+
+                StartRaidMode()
+                break
+            end
+
+            local currentLevel, currentExp = GetStats()
+
+            if not currentLevel or not currentExp then
+                continue
+            end
+
+            -- PLAYER LEVEL UP
+            if currentLevel > lastLevel then
+                print(
+                    "[AUTO STORY] Player Level Up:",
+                    lastLevel,
+                    "->",
+                    currentLevel
+                )
+
+                lastLevel = currentLevel
+                lastExp = currentExp
+
+                StartStory()
+
+            -- EXP RESET
+            elseif currentExp < lastExp then
+                print(
+                    "[AUTO STORY] EXP Reset:",
+                    lastExp,
+                    "->",
+                    currentExp
+                )
+
+                lastExp = currentExp
+
+                StartStory()
+
+            -- NORMAL EXP INCREASE
+            elseif currentExp >= lastExp + EXP_INTERVAL then
+                print(
+                    "[AUTO STORY] EXP Increased:",
+                    lastExp,
+                    "->",
+                    currentExp
+                )
+
+                lastExp = currentExp
+
+                StartStory()
+            end
+        end
+
+        print("[AUTO] Story loop stopped.")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto story 1.1: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto story 1.1")
+    end
+end)
+
+--============================================================
+-- MODULE 7: auto summon normal if level under 50
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        local RS = game:GetService("ReplicatedStorage")
+        local UI = require(RS.Client.UI)
+        local Roll = RS.Remotes.Roll
+
+        local MIN_GEMS = 12000
+        local TARGET_VALUE = 5
+        local DELAY = 0.5
+
+        local function GetData()
+            local ok, data = pcall(function()
+                return UI.Data()
+            end)
+
+            if ok and type(data) == "table" then
+                return data
+            end
+
+            if type(UI.OnData) == "function" then
+                local success, upvalues = pcall(debug.getupvalues, UI.OnData)
+
+                if success then
+                    for _, value in pairs(upvalues) do
+                        if type(value) == "table" and value.owned then
+                            return value
+                        end
+                    end
+                end
+            end
+
+            return nil
+        end
+
+        local function GetGems()
+            local data = GetData()
+            return data and (tonumber(data.gems) or 0) or 0
+        end
+
+        local function GetHeroValue(heroId)
+            local data = GetData()
+
+            if not data or type(data.owned) ~= "table" then
+                return 0
+            end
+
+            local hero = data.owned[heroId]
+
+            if type(hero) == "table" then
+                return tonumber(hero.value) or 0
+            end
+
+            return tonumber(hero) or 0
+        end
+
+        local function Summon(heroId)
+            print("[SUMMON]", heroId)
+
+            local ok, result = pcall(function()
+                return CallRemote(Roll, "InvokeServer", 
+                    50,
+                    nil,
+                    nil,
+                    heroId,
+                    "normal"
+                )
+            end)
+
+            if ok then
+                print("[SUCCESS]", heroId, result)
+            else
+                warn("[FAILED]", heroId, result)
+            end
+        end
+
+        print("========== AUTO SUMMON START ==========")
+
+        while true do
+            local flameValue = GetHeroValue("flamemask")
+            local tempestValue = GetHeroValue("tempest")
+
+            print(
+                "[VALUE] Flamemask:", flameValue,
+                "| Tempest:", tempestValue
+            )
+
+            -- Keduanya sudah mencapai target
+            if flameValue >= TARGET_VALUE
+                and tempestValue >= TARGET_VALUE then
+
+                print("[STOP] Kedua hero sudah Value 5")
+                break
+            end
+
+            local gems = GetGems()
+
+            print("[GEMS]", gems)
+
+            if gems < MIN_GEMS then
+                warn("[STOP] Gems kurang dari 12.000")
+                break
+            end
+
+            -- SUMMON FLAMEMASK
+            if flameValue < TARGET_VALUE then
+                Summon("flamemask")
+                task.wait(DELAY)
+            else
+                print("[SKIP] Flamemask sudah Value 5")
+            end
+
+            -- Periksa ulang setelah summon
+            gems = GetGems()
+            tempestValue = GetHeroValue("tempest")
+
+            if gems < MIN_GEMS then
+                warn("[STOP] Gems kurang dari 12.000")
+                break
+            end
+
+            -- SUMMON TEMPEST
+            if tempestValue < TARGET_VALUE then
+                Summon("tempest")
+                task.wait(DELAY)
+            else
+                print("[SKIP] Tempest sudah Value 5")
+            end
+        end
+
+        print("========== AUTO SUMMON STOP ==========")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto summon normal if level under 50: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto summon normal if level under 50")
+    end
+end)
+
+--============================================================
+-- MODULE 8: auto upgrade gear to +5
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        -- AUTO UPGRADE EQUIPPED GEAR LOOP
+        -- Hanya upgrade gear yang dipakai hero di team aktif.
+
+        local RS = game:GetService("ReplicatedStorage")
+        local GearRemote = RS.Remotes.Gear
+        local UI = require(RS.Client.UI)
+
+        local LOOP_DELAY = 5
+        local RUNNING = true
+
+        local function GetData()
+            if type(UI.Data) == "function" then
+                local ok, data = pcall(function()
+                    return UI.Data()
+                end)
+
+                if ok and type(data) == "table" then
+                    return data
+                end
+            end
+
+            if type(UI.OnData) == "function" then
+                local ok, upvalues = pcall(function()
+                    return debug.getupvalues(UI.OnData)
+                end)
+
+                if ok and type(upvalues) == "table" then
+                    for _, value in pairs(upvalues) do
+                        if type(value) == "table"
+                            and type(value.team) == "table"
+                            and type(value.equip) == "table" then
+                            return value
+                        end
+                    end
+                end
+            end
+
+            return nil
+        end
+
+        local function UpgradeEquippedGear()
+            local data = GetData()
+
+            if not data then
+                warn("[Auto Upgrade] Data tidak ditemukan!")
+                return
+            end
+
+            local usedGear = {}
+            local gearList = {}
+
+            -- Ambil gear hero di team aktif
+            for _, hero in ipairs(data.team or {}) do
+                local heroEquip = data.equip
+                    and data.equip[hero]
+
+                if type(heroEquip) == "table" then
+                    for slot = 1, 20 do
+                        local gearId = heroEquip[slot]
+
+                        if type(gearId) == "string"
+                            and gearId ~= ""
+                            and not usedGear[gearId] then
+
+                            usedGear[gearId] = true
+                            table.insert(gearList, gearId)
+                        end
+                    end
+                end
+            end
+
+            print("[Auto Upgrade] Gear ditemukan:", #gearList)
+
+            for _, gearId in ipairs(gearList) do
+                if not RUNNING then
+                    break
+                end
+
+                local success, result = pcall(function()
+                    return CallRemote(GearRemote, "InvokeServer", 
+                        "upgrade",
+                        gearId
+                    )
+                end)
+
+                if success then
+                    print("[Auto Upgrade] Upgrade:", gearId, result)
+                else
+                    warn("[Auto Upgrade] Gagal:", gearId, result)
+                end
+
+                task.wait(0.5)
+            end
+        end
+
+        -- LOOP
+        task.spawn(function()
+            while RUNNING do
+                UpgradeEquippedGear()
+
+                print("[Auto Upgrade] Menunggu", LOOP_DELAY, "detik...")
+                task.wait(LOOP_DELAY)
+            end
+        end)
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto upgrade gear to +5: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto upgrade gear to +5")
+    end
+end)
+
+--============================================================
+-- MODULE 9: auto upgrade hero jadi +
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        local RS = game:GetService("ReplicatedStorage")
+
+        local UI = require(RS.Client.UI)
+        local Level = RS.Remotes.Level
+
+        local getups = (debug and debug.getupvalues) or getupvalues
+
+        if not getups then
+            warn("[AUTO UPGRADE] getupvalues tidak tersedia")
+            return
+        end
+
+        local DELAY = 0.3
+        local CHECK_DELAY = 5
+
+        local totalUpgrades = 0
+        local totalFailed = 0
+        local cycle = 0
+
+        local function getData()
+            local success, ups = pcall(getups, UI.OnData)
+
+            if not success then
+                warn("[AUTO UPGRADE] Gagal membaca data:", ups)
+                return nil
+            end
+
+            for _, value in pairs(ups) do
+                if type(value) == "table"
+                    and type(value.owned) == "table"
+                    and type(value.dupes) == "table" then
+                    return value
+                end
+            end
+
+            return nil
+        end
+
+        print("========== AUTO UPGRADE LOOP ==========")
+
+        while true do
+            cycle += 1
+
+            print("\n========== CYCLE", cycle, "==========")
+
+            local data = getData()
+
+            if not data then
+                warn("[WAIT] Data belum tersedia, mencoba lagi...")
+                task.wait(CHECK_DELAY)
+                continue
+            end
+
+            local queue = {}
+
+            for key, amount in pairs(data.dupes) do
+                amount = tonumber(amount) or 0
+
+                if amount > 0 then
+                    table.insert(queue, key)
+                end
+            end
+
+            table.sort(queue)
+
+            print("[HERO DUPES]", #queue)
+
+            if #queue == 0 then
+                print("[WAIT] Tidak ada dupe. Menunggu dupe baru...")
+                task.wait(CHECK_DELAY)
+                continue
+            end
+
+            for _, key in ipairs(queue) do
+                print("--------------------------------")
+                print("[HERO]", key)
+
+                while true do
+                    data = getData()
+
+                    if not data then
+                        warn("[WAIT] Data tidak ditemukan")
+                        break
+                    end
+
+                    local remaining = tonumber(data.dupes[key]) or 0
+
+                    if remaining <= 0 then
+                        print("[SELESAI]", key)
+                        break
+                    end
+
+                    local ok, result = pcall(function()
+                        return CallRemote(Level, "InvokeServer", "dupe", key)
+                    end)
+
+                    if not ok then
+                        warn("[ERROR]", key, result)
+                        totalFailed += 1
+                        break
+                    end
+
+                    if type(result) ~= "table" or result.ok ~= true then
+                        warn("[GAGAL]", key, "Server menolak upgrade")
+                        totalFailed += 1
+                        break
+                    end
+
+                    totalUpgrades += 1
+
+                    print(
+                        "[UPGRADED]",
+                        key,
+                        "| GRADE:", result.stars,
+                        "| DUPES LEFT:", result.left
+                    )
+
+                    task.wait(DELAY)
+                end
+            end
+
+            print("[TOTAL UPGRADE]", totalUpgrades)
+            print("[TOTAL FAILED]", totalFailed)
+
+            task.wait(CHECK_DELAY)
+        end
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto upgrade hero jadi +: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto upgrade hero jadi +")
+    end
+end)
+
+--============================================================
+-- MODULE 10: auto use best atk gear
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        --==================================================
+        -- AUTO EQUIP GEAR - ATK OPTIMIZER LOOP
+        --==================================================
+
+        local RS = game:GetService("ReplicatedStorage")
+
+        local Meta = require(RS.Shared.Meta)
+        local UI = require(RS.Client.UI)
+        local GearRemote = RS.Remotes.Gear
+
+        local SLOT_COUNT = Meta.GearSlots
+
+        local DELAY = 0.5
+        local LOOP_DELAY = 10
+
+        local running = true
+        local totalEquipped = 0
+
+        --==================================================
+        -- GET GAME DATA
+        --==================================================
+
+        local function GetData()
+
+            if type(UI.Data) == "function" then
+                local success, result = pcall(UI.Data)
+
+                if success and type(result) == "table" then
+                    return result
+                end
+            end
+
+            if type(UI.OnData) == "function"
+                and debug
+                and debug.getupvalues then
+
+                local success, values = pcall(
+                    debug.getupvalues,
+                    UI.OnData
+                )
+
+                if success then
+                    for _, value in pairs(values) do
+
+                        if type(value) == "table"
+                            and type(value.team) == "table"
+                            and type(value.gear) == "table"
+                            and type(value.equip) == "table" then
+
+                            return value
+                        end
+                    end
+                end
+            end
+
+            return nil
+        end
+
+        --==================================================
+        -- ATK CALCULATION
+        --==================================================
+
+        local function GetATK(gear)
+
+            local s = gear and gear.s or {}
+
+            return tonumber(s.atk) or 0
+        end
+
+        --==================================================
+        -- MAIN OPTIMIZER
+        --==================================================
+
+        local function Optimize()
+
+            local data = GetData()
+
+            if not data then
+                warn("[AUTO GEAR] Data tidak ditemukan")
+                return false
+            end
+
+            if type(data.team) ~= "table"
+                or type(data.gear) ~= "table"
+                or type(data.equip) ~= "table" then
+
+                warn("[AUTO GEAR] Data tidak valid")
+                return false
+            end
+
+            --==============================================
+            -- ACTIVE TEAM
+            --==============================================
+
+            local team = {}
+            local teamSet = {}
+
+            for _, hero in ipairs(data.team) do
+
+                if not teamSet[hero] then
+                    teamSet[hero] = true
+                    table.insert(team, hero)
+                end
+            end
+
+            if #team == 0 then
+                warn("[AUTO GEAR] Team kosong")
+                return false
+            end
+
+            print("[AUTO GEAR] Active heroes:", #team)
+
+            --==============================================
+            -- UNEQUIP INACTIVE HEROES
+            --==============================================
+
+            for hero, slots in pairs(data.equip) do
+
+                if not teamSet[hero] then
+
+                    for slot = 1, SLOT_COUNT do
+
+                        local gearId = slots[slot]
+
+                        if gearId and gearId ~= "" then
+
+                            print("[UNEQUIP INACTIVE]", hero, gearId)
+
+                            local success, result = pcall(function()
+                                return CallRemote(GearRemote, "InvokeServer", 
+                                    "unequip",
+                                    hero,
+                                    slot
+                                )
+                            end)
+
+                            if not success then
+                                warn("[AUTO GEAR] Unequip gagal:", hero, result)
+                            end
+
+                            task.wait(DELAY)
+                        end
+                    end
+                end
+            end
+
+            task.wait(1)
+
+            --==============================================
+            -- REFRESH DATA
+            --==============================================
+
+            data = GetData()
+
+            if not data then
+                warn("[AUTO GEAR] Refresh gagal")
+                return false
+            end
+
+            --==============================================
+            -- BUILD ACTIVE GEAR MAP
+            --==============================================
+
+            local activeGear = {}
+
+            for _, hero in ipairs(team) do
+
+                activeGear[hero] = {}
+
+                local slots = data.equip[hero] or {}
+
+                for slot = 1, SLOT_COUNT do
+
+                    local gearId = slots[slot]
+
+                    if gearId and gearId ~= "" then
+                        activeGear[hero][gearId] = true
+                    end
+                end
+            end
+
+            --==============================================
+            -- FIND BEST GEAR
+            --==============================================
+
+            local plans = {}
+
+            for _, hero in ipairs(team) do
+
+                local equipped = data.equip[hero] or {}
+                local heroTypes = {}
+
+                -- Hitung tipe gear yang sedang digunakan
+                for slot = 1, SLOT_COUNT do
+
+                    local gearId = equipped[slot]
+                    local gear = gearId and data.gear[gearId]
+
+                    if gear and gear.t ~= nil then
+                        heroTypes[gear.t] =
+                            (heroTypes[gear.t] or 0) + 1
+                    end
+                end
+
+                print("[CHECK HERO]", hero)
+
+                for slot = 1, SLOT_COUNT do
+
+                    local currentId = equipped[slot]
+
+                    local currentGear = currentId
+                        and currentId ~= ""
+                        and data.gear[currentId]
+                        or nil
+
+                    -- Lepaskan tipe gear slot ini dari hitungan
+                    if currentGear and currentGear.t ~= nil then
+                        heroTypes[currentGear.t] =
+                            math.max(0, (heroTypes[currentGear.t] or 0) - 1)
+                    end
+
+                    local bestId
+                    local bestGear
+                    local bestATK = -math.huge
+
+                    for gearId, gear in pairs(data.gear) do
+
+                        local available = true
+
+                        -- Jangan mengambil gear hero aktif lain
+                        for _, otherHero in ipairs(team) do
+
+                            if otherHero ~= hero
+                                and activeGear[otherHero][gearId] then
+
+                                available = false
+                                break
+                            end
+                        end
+
+                        -- Satu hero tidak boleh memiliki tipe sama
+                        local typeAvailable =
+                            gear.t ~= nil
+                            and (heroTypes[gear.t] or 0) == 0
+
+                        if available and typeAvailable then
+
+                            local valid = false
+
+                            if currentGear then
+
+                                -- Slot terisi: tipe sama dan ATK lebih tinggi
+                                valid =
+                                    gear.t == currentGear.t
+                                    and GetATK(gear) > GetATK(currentGear)
+
+                            else
+
+                                -- Slot kosong: bebas memilih tipe
+                                valid = true
+                            end
+
+                            if valid then
+
+                                local atk = GetATK(gear)
+
+                                if atk > bestATK then
+                                    bestATK = atk
+                                    bestId = gearId
+                                    bestGear = gear
+                                end
+                            end
+                        end
+                    end
+
+                    if bestId then
+
+                        table.insert(plans, {
+                            hero = hero,
+                            slot = slot,
+                            gearId = bestId,
+                            oldId = currentId
+                        })
+
+                        heroTypes[bestGear.t] =
+                            (heroTypes[bestGear.t] or 0) + 1
+
+                        activeGear[hero][bestId] = true
+
+                        print(
+                            "[PLAN]",
+                            hero,
+                            "Slot:", slot,
+                            "New:", bestId,
+                            "ATK:", bestATK,
+                            "Old:", currentId or "EMPTY"
+                        )
+
+                    elseif currentGear then
+
+                        heroTypes[currentGear.t] =
+                            (heroTypes[currentGear.t] or 0) + 1
+
+                        print(
+                            "[KEEP]",
+                            hero,
+                            currentId,
+                            "ATK:",
+                            GetATK(currentGear)
+                        )
+                    end
+                end
+            end
+
+            --==============================================
+            -- EXECUTE PLANS
+            --==============================================
+
+            print("[AUTO GEAR] Plans:", #plans)
+
+            for index, plan in ipairs(plans) do
+
+                print(
+                    "[EXECUTE]",
+                    index .. "/" .. #plans,
+                    plan.hero,
+                    plan.gearId
+                )
+
+                local canEquip = true
+
+                if plan.oldId and plan.oldId ~= "" then
+
+                    local success, result = pcall(function()
+                        return CallRemote(GearRemote, "InvokeServer", 
+                            "unequip",
+                            plan.hero,
+                            plan.slot
+                        )
+                    end)
+
+                    if not success then
+                        canEquip = false
+                        warn("[UNEQUIP FAILED]", plan.oldId, result)
+                    end
+
+                    task.wait(DELAY)
+                end
+
+                if canEquip then
+
+                    local success, result = pcall(function()
+                        return CallRemote(GearRemote, "InvokeServer", 
+                            "equip",
+                            plan.hero,
+                            plan.slot,
+                            plan.gearId
+                        )
+                    end)
+
+                    if success then
+                        totalEquipped += 1
+                        print("[EQUIPPED]", plan.gearId, result)
+                    else
+                        warn("[EQUIP FAILED]", plan.gearId, result)
+                    end
+                end
+
+                task.wait(DELAY)
+            end
+
+            print("[AUTO GEAR] Optimization selesai")
+
+            return true
+        end
+
+        --==================================================
+        -- LOOP
+        --==================================================
+
+        print("========== AUTO GEAR ATK LOOP START ==========")
+
+        while running do
+
+            print("\n========== NEW OPTIMIZATION ==========")
+
+            local success, result = pcall(Optimize)
+
+            if not success then
+                warn("[AUTO GEAR] ERROR:", result)
+                break
+            end
+
+            if not result then
+                warn("[AUTO GEAR] Optimizer berhenti")
+                break
+            end
+
+            print("[AUTO GEAR] Total equip:", totalEquipped)
+
+            task.wait(LOOP_DELAY)
+        end
+
+        print("========== AUTO GEAR LOOP STOP ==========")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] auto use best atk gear: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] auto use best atk gear")
+    end
+end)
+
+--============================================================
+-- MODULE 11: settingan low
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+
+        local Event = game:GetService("ReplicatedStorage").Remotes.Setting
+
+        -- AUTO SB
+        CallRemote(Event, "FireServer", "opt", {
+            "sbAuto",
+            true
+        })
+
+        -- CUTIN OFF
+        CallRemote(Event, "FireServer", "opt", {
+            "cutin",
+            false
+        })
+
+        -- FLASH OFF
+        CallRemote(Event, "FireServer", "opt", {
+            "flash",
+            false
+        })
+
+        -- FX LEVEL 1
+        CallRemote(Event, "FireServer", "opt", {
+            "fx",
+            1
+        })
+
+        -- DAMAGE NUMBERS OFF
+        CallRemote(Event, "FireServer", "opt", {
+            "nums",
+            false
+        })
+
+        -- GAME SPEED 3
+        CallRemote(Event, "FireServer", "speed", 3)
+
+        print("Semua setting berhasil dikirim!")
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] settingan low: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] settingan low")
+    end
+end)
+
+--============================================================
+-- MODULE 12: skip tutorial
+--============================================================
+task.spawn(function()
+    local ok, err = xpcall(function()
+        local RS = game:GetService("ReplicatedStorage")
+        local Event = RS.Remotes.Tutorial
+
+        pcall(function()
+            CallRemote(Event, "InvokeServer", "pull")
+        end)
+
+        task.wait(5)
+
+        pcall(function()
+            CallRemote(Event, "InvokeServer", "done")
+        end)
+    end, debug.traceback)
+
+    if not ok then
+        warn("[APL MODULE ERROR] skip tutorial: " .. tostring(err))
+    else
+        print("[APL MODULE STOPPED] skip tutorial")
+    end
+end)
+
+print("[APL ALL-IN-ONE] All module tasks launched")
