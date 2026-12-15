@@ -1,405 +1,295 @@
 
 --==================================================
--- AUTO EQUIP GEAR - ATK OPTIMIZER LOOP
+-- AUTO EQUIP OPTIMIZER V5 LITEaa
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
-
 local Meta = require(RS.Shared.Meta)
 local UI = require(RS.Client.UI)
 local GearRemote = RS.Remotes.Gear
 
 local SLOT_COUNT = Meta.GearSlots
+local INTERVAL = 10
+local DELAY = 0.3
 
-local DELAY = 0.5
-local LOOP_DELAY = 10
-
-local running = true
-local totalEquipped = 0
+local IS_FUNCTION = GearRemote:IsA("RemoteFunction")
 
 --==================================================
--- GET GAME DATA
+-- GET DATA
 --==================================================
 
 local function GetData()
+    local ok, data = pcall(function()
+        return UI.Data()
+    end)
 
-    if type(UI.Data) == "function" then
-        local success, result = pcall(UI.Data)
-
-        if success and type(result) == "table" then
-            return result
-        end
+    if ok and type(data) == "table" then
+        return data
     end
 
-    if type(UI.OnData) == "function"
-        and debug
-        and debug.getupvalues then
-
-        local success, values = pcall(
-            debug.getupvalues,
-            UI.OnData
-        )
-
-        if success then
-            for _, value in pairs(values) do
-
-                if type(value) == "table"
-                    and type(value.team) == "table"
-                    and type(value.gear) == "table"
-                    and type(value.equip) == "table" then
-
-                    return value
-                end
+    local success, result = pcall(function()
+        for _, v in pairs(debug.getupvalues(UI.OnData)) do
+            if type(v) == "table"
+                and v.team
+                and v.gear
+                and v.equip then
+                return v
             end
         end
-    end
+    end)
 
-    return nil
+    return success and result or nil
 end
 
 --==================================================
--- ATK CALCULATION
+-- HELPERS
 --==================================================
 
 local function GetATK(gear)
+    return tonumber(
+        type(gear) == "table"
+        and gear.s
+        and gear.s.atk
+    ) or 0
+end
 
-    local s = gear and gear.s or {}
+local function ValidGear(data, id)
+    return id ~= nil
+        and id ~= false
+        and id ~= ""
+        and type(data.gear[id]) == "table"
+end
 
-    return tonumber(s.atk) or 0
+local function Remote(action, hero, slot, gearId)
+    local args
+
+    if action == "unequip" then
+        args = {action, hero, slot}
+    else
+        args = {action, hero, slot, gearId}
+    end
+
+    local ok
+
+    if IS_FUNCTION then
+        ok = pcall(function()
+            GearRemote:InvokeServer(unpack(args))
+        end)
+    else
+        ok = pcall(function()
+            GearRemote:FireServer(unpack(args))
+        end)
+    end
+
+    return ok
 end
 
 --==================================================
--- MAIN OPTIMIZER
+-- OPTIMIZER
 --==================================================
 
 local function Optimize()
-
     local data = GetData()
 
-    if not data then
-        warn("[AUTO GEAR] Data tidak ditemukan")
-        return false
-    end
-
-    if type(data.team) ~= "table"
+    if not data
+        or type(data.team) ~= "table"
         or type(data.gear) ~= "table"
         or type(data.equip) ~= "table" then
-
-        warn("[AUTO GEAR] Data tidak valid")
-        return false
+        return
     end
 
-    --==============================================
     -- ACTIVE TEAM
-    --==============================================
-
-    local team = {}
+    local activeTeam = {}
     local teamSet = {}
 
-    for _, hero in ipairs(data.team) do
-
-        if not teamSet[hero] then
+    for _, hero in pairs(data.team) do
+        if hero and not teamSet[hero] then
             teamSet[hero] = true
-            table.insert(team, hero)
+            activeTeam[#activeTeam + 1] = hero
         end
     end
 
-    if #team == 0 then
-        warn("[AUTO GEAR] Team kosong")
-        return false
-    end
-
-    print("[AUTO GEAR] Active heroes:", #team)
-
-    --==============================================
-    -- UNEQUIP INACTIVE HEROES
-    --==============================================
-
+    -- REMOVE GEAR FROM INACTIVE HEROES
     for hero, slots in pairs(data.equip) do
-
-        if not teamSet[hero] then
-
+        if not teamSet[hero] and type(slots) == "table" then
             for slot = 1, SLOT_COUNT do
-
                 local gearId = slots[slot]
 
-                if gearId and gearId ~= "" then
-
-                    print("[UNEQUIP INACTIVE]", hero, gearId)
-
-                    local success, result = pcall(function()
-                        return GearRemote:InvokeServer(
-                            "unequip",
-                            hero,
-                            slot
-                        )
-                    end)
-
-                    if not success then
-                        warn("[AUTO GEAR] Unequip gagal:", hero, result)
-                    end
-
+                if ValidGear(data, gearId) then
+                    Remote("unequip", hero, slot)
                     task.wait(DELAY)
                 end
             end
         end
     end
 
-    task.wait(1)
-
-    --==============================================
-    -- REFRESH DATA
-    --==============================================
+    task.wait(DELAY)
 
     data = GetData()
+    if not data then return end
 
-    if not data then
-        warn("[AUTO GEAR] Refresh gagal")
-        return false
-    end
+    -- BUILD GEAR OWNER
+    local gearOwner = {}
 
-    --==============================================
-    -- BUILD ACTIVE GEAR MAP
-    --==============================================
+    for hero, slots in pairs(data.equip) do
+        if teamSet[hero] and type(slots) == "table" then
+            for slot = 1, SLOT_COUNT do
+                local gearId = slots[slot]
 
-    local activeGear = {}
-
-    for _, hero in ipairs(team) do
-
-        activeGear[hero] = {}
-
-        local slots = data.equip[hero] or {}
-
-        for slot = 1, SLOT_COUNT do
-
-            local gearId = slots[slot]
-
-            if gearId and gearId ~= "" then
-                activeGear[hero][gearId] = true
+                if ValidGear(data, gearId) then
+                    gearOwner[gearId] = {
+                        hero = hero,
+                        slot = slot
+                    }
+                end
             end
         end
     end
 
-    --==============================================
-    -- FIND BEST GEAR
-    --==============================================
-
+    -- BUILD PLANS
     local plans = {}
 
-    for _, hero in ipairs(team) do
+    for _, hero in ipairs(activeTeam) do
+        local slots = data.equip[hero] or {}
+        local usedTypes = {}
 
-        local equipped = data.equip[hero] or {}
-        local heroTypes = {}
-
-        -- Hitung tipe gear yang sedang digunakan
+        -- COUNT USED TYPES
         for slot = 1, SLOT_COUNT do
+            local id = slots[slot]
 
-            local gearId = equipped[slot]
-            local gear = gearId and data.gear[gearId]
-
-            if gear and gear.t ~= nil then
-                heroTypes[gear.t] =
-                    (heroTypes[gear.t] or 0) + 1
+            if ValidGear(data, id) then
+                local gear = data.gear[id]
+                if gear.t ~= nil then
+                    usedTypes[gear.t] =
+                        (usedTypes[gear.t] or 0) + 1
+                end
             end
         end
 
-        print("[CHECK HERO]", hero)
-
+        -- CHECK EACH SLOT
         for slot = 1, SLOT_COUNT do
-
-            local currentId = equipped[slot]
-
-            local currentGear = currentId
-                and currentId ~= ""
+            local currentId = slots[slot]
+            local currentGear = ValidGear(data, currentId)
                 and data.gear[currentId]
                 or nil
 
-            -- Lepaskan tipe gear slot ini dari hitungan
+            local currentATK = currentGear
+                and GetATK(currentGear)
+                or 0
+
+            -- RELEASE CURRENT TYPE TEMPORARILY
             if currentGear and currentGear.t ~= nil then
-                heroTypes[currentGear.t] =
-                    math.max(0, (heroTypes[currentGear.t] or 0) - 1)
+                usedTypes[currentGear.t] =
+                    math.max(0, (usedTypes[currentGear.t] or 1) - 1)
             end
 
             local bestId
             local bestGear
-            local bestATK = -math.huge
+            local bestATK = currentATK
 
+            -- FIND STRONGEST AVAILABLE GEAR
             for gearId, gear in pairs(data.gear) do
+                if type(gear) == "table" and gear.t ~= nil then
+                    local owner = gearOwner[gearId]
 
-                local available = true
+                    local available =
+                        not owner
+                        or (
+                            owner.hero == hero
+                            and owner.slot == slot
+                        )
 
-                -- Jangan mengambil gear hero aktif lain
-                for _, otherHero in ipairs(team) do
+                    local typeAvailable =
+                        (usedTypes[gear.t] or 0) == 0
 
-                    if otherHero ~= hero
-                        and activeGear[otherHero][gearId] then
+                    local atk = GetATK(gear)
 
-                        available = false
-                        break
-                    end
-                end
+                    if available
+                        and typeAvailable
+                        and atk > bestATK then
 
-                -- Satu hero tidak boleh memiliki tipe sama
-                local typeAvailable =
-                    gear.t ~= nil
-                    and (heroTypes[gear.t] or 0) == 0
-
-                if available and typeAvailable then
-
-                    local valid = false
-
-                    if currentGear then
-
-                        -- Slot terisi: tipe sama dan ATK lebih tinggi
-                        valid =
-                            gear.t == currentGear.t
-                            and GetATK(gear) > GetATK(currentGear)
-
-                    else
-
-                        -- Slot kosong: bebas memilih tipe
-                        valid = true
-                    end
-
-                    if valid then
-
-                        local atk = GetATK(gear)
-
-                        if atk > bestATK then
-                            bestATK = atk
-                            bestId = gearId
-                            bestGear = gear
-                        end
+                        bestId = gearId
+                        bestGear = gear
+                        bestATK = atk
                     end
                 end
             end
 
             if bestId then
-
-                table.insert(plans, {
+                plans[#plans + 1] = {
                     hero = hero,
                     slot = slot,
-                    gearId = bestId,
-                    oldId = currentId
-                })
+                    oldId = currentId,
+                    newId = bestId
+                }
 
-                heroTypes[bestGear.t] =
-                    (heroTypes[bestGear.t] or 0) + 1
+                if currentId then
+                    gearOwner[currentId] = nil
+                end
 
-                activeGear[hero][bestId] = true
+                gearOwner[bestId] = {
+                    hero = hero,
+                    slot = slot
+                }
 
-                print(
-                    "[PLAN]",
-                    hero,
-                    "Slot:", slot,
-                    "New:", bestId,
-                    "ATK:", bestATK,
-                    "Old:", currentId or "EMPTY"
-                )
+                usedTypes[bestGear.t] =
+                    (usedTypes[bestGear.t] or 0) + 1
 
-            elseif currentGear then
-
-                heroTypes[currentGear.t] =
-                    (heroTypes[currentGear.t] or 0) + 1
-
-                print(
-                    "[KEEP]",
-                    hero,
-                    currentId,
-                    "ATK:",
-                    GetATK(currentGear)
-                )
+            elseif currentGear and currentGear.t ~= nil then
+                usedTypes[currentGear.t] =
+                    (usedTypes[currentGear.t] or 0) + 1
             end
         end
     end
 
-    --==============================================
     -- EXECUTE PLANS
-    --==============================================
-
-    print("[AUTO GEAR] Plans:", #plans)
-
-    for index, plan in ipairs(plans) do
-
-        print(
-            "[EXECUTE]",
-            index .. "/" .. #plans,
-            plan.hero,
-            plan.gearId
-        )
-
+    for _, plan in ipairs(plans) do
         local canEquip = true
 
-        if plan.oldId and plan.oldId ~= "" then
-
-            local success, result = pcall(function()
-                return GearRemote:InvokeServer(
-                    "unequip",
-                    plan.hero,
-                    plan.slot
-                )
-            end)
-
-            if not success then
-                canEquip = false
-                warn("[UNEQUIP FAILED]", plan.oldId, result)
-            end
+        if plan.oldId then
+            canEquip = Remote(
+                "unequip",
+                plan.hero,
+                plan.slot
+            )
 
             task.wait(DELAY)
         end
 
         if canEquip then
+            Remote(
+                "equip",
+                plan.hero,
+                plan.slot,
+                plan.newId
+            )
 
-            local success, result = pcall(function()
-                return GearRemote:InvokeServer(
-                    "equip",
-                    plan.hero,
-                    plan.slot,
-                    plan.gearId
-                )
-            end)
+            task.wait(DELAY)
+        end
+    end
 
-            if success then
-                totalEquipped += 1
-                print("[EQUIPPED]", plan.gearId, result)
-            else
-                warn("[EQUIP FAILED]", plan.gearId, result)
+    -- VERIFY
+    task.wait(DELAY)
+
+    local updated = GetData()
+
+    if updated and updated.equip then
+        for _, plan in ipairs(plans) do
+            local actual = updated.equip[plan.hero]
+                and updated.equip[plan.hero][plan.slot]
+
+            if actual ~= plan.newId then
+                -- No action; next optimization cycle can retry.
             end
         end
-
-        task.wait(DELAY)
     end
-
-    print("[AUTO GEAR] Optimization selesai")
-
-    return true
 end
 
 --==================================================
--- LOOP
+-- MAIN LOOP
 --==================================================
 
-print("========== AUTO GEAR ATK LOOP START ==========")
-
-while running do
-
-    print("\n========== NEW OPTIMIZATION ==========")
-
-    local success, result = pcall(Optimize)
-
-    if not success then
-        warn("[AUTO GEAR] ERROR:", result)
-        break
-    end
-
-    if not result then
-        warn("[AUTO GEAR] Optimizer berhenti")
-        break
-    end
-
-    print("[AUTO GEAR] Total equip:", totalEquipped)
-
-    task.wait(LOOP_DELAY)
+while true do
+    pcall(Optimize)
+    task.wait(INTERVAL)
 end
-
-print("========== AUTO GEAR LOOP STOP ==========")
