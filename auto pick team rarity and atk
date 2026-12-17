@@ -28,6 +28,7 @@ local LOOP_DELAY = 10
 local PRIORITY_HERO = {
     "tempest",
     "flamemask",
+    "scientist",
     "thunder",
     "boar"
     
