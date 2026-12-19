@@ -1,7 +1,8 @@
 
 --==================================================
 -- AUTO PICK BEST HERO
--- PRIORITY HERO + RARITY + ATK LOOP
+-- PRIORITY + RARITY + ATK
+-- AUTO LIONESS MODE
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -9,6 +10,8 @@ local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
 local Defs = require(RS.Shared.Defs)
 local Net = require(RS.Shared.Net)
+
+local TeamSlot = RS.Remotes:WaitForChild("TeamSlot")
 
 local getups = (debug and debug.getupvalues) or getupvalues
 
@@ -24,18 +27,22 @@ end
 local TEAM_SIZE = Defs.TeamSize or 4
 local LOOP_DELAY = 10
 
+local LIONESS_ID = "sc_lioness"
+local LIONESS_LEVEL = 60
+local LIONESS_VALUE = 5
+
 -- HERO PRIORITY
 local PRIORITY_HERO = {
+    ""sc_lioness",
     "tempest",
     "flamemask",
     "scientist",
     "thunder",
     "boar"
-    
-    
 }
 
 local lastTeam = nil
+local lastMode = nil
 
 --==================================================
 -- GET DATA
@@ -56,9 +63,46 @@ local function GetData()
 
             return value
         end
+
     end
 
     return nil
+end
+
+--==================================================
+-- CHECK LIONESS
+--==================================================
+
+local function CheckLioness(data)
+
+    if not data then
+        return false
+    end
+
+    local ownedData = data.owned
+        and data.owned[LIONESS_ID]
+
+    -- CHECK OWNERSHIP
+    if type(ownedData) ~= "table" then
+        return false
+    end
+
+    -- CHECK LEVEL
+    local level = tonumber(
+        data.lv and data.lv[LIONESS_ID]
+    ) or 0
+
+    -- CHECK VALUE
+    local value = tonumber(ownedData.value) or 0
+
+    print(
+        "[LIONESS CHECK]",
+        "Level:", level,
+        "| Value:", value
+    )
+
+    return level >= LIONESS_LEVEL
+        and value >= LIONESS_VALUE
 end
 
 --==================================================
@@ -99,10 +143,60 @@ while true do
     local data = GetData()
 
     if not data then
+
         warn("[AUTO PICK] Data hero tidak ditemukan")
+
         task.wait(LOOP_DELAY)
         continue
     end
+
+    --==================================================
+    -- CHECK LIONESS MODE FIRST
+    --==================================================
+
+    if CheckLioness(data) then
+
+        print("================================")
+        print("[AUTO PICK] LIONESS REQUIREMENTS MET")
+        print("[AUTO PICK] NORMAL PRIORITY DISABLED")
+        print("[AUTO PICK] USING LIONESS ONLY")
+        print("================================")
+
+        -- SEND TEAM SLOT
+        local sent, err = pcall(function()
+
+            TeamSlot:FireServer(
+                2,
+                nil,
+                {
+                    "lioness"
+                }
+            )
+
+        end)
+
+        if sent then
+
+            print("[LIONESS] TeamSlot request sent")
+
+            lastMode = "lioness"
+            lastTeam = nil
+
+        else
+
+            warn("[LIONESS] Failed:", err)
+
+        end
+
+        task.wait(LOOP_DELAY)
+        continue
+    end
+
+    --==================================================
+    -- NORMAL MODE
+    --==================================================
+
+    print("[AUTO PICK] NORMAL MODE")
 
     local heroes = {}
     local ownedLookup = {}
@@ -231,12 +325,17 @@ while true do
         print("========== FINAL TEAM ==========")
 
         for i, id in ipairs(bestTeam) do
+
             print("Slot", i, ":", id)
+
         end
 
-        if not SameTeam(bestTeam, lastTeam) then
+        local modeChanged = lastMode ~= "normal"
+        local teamChanged = not SameTeam(bestTeam, lastTeam)
 
-            print("[AUTO PICK] Team berubah, mengirim SetTeam...")
+        if modeChanged or teamChanged then
+
+            print("[AUTO PICK] Sending SetTeam...")
 
             local sent, err = pcall(function()
 
@@ -247,8 +346,9 @@ while true do
             if sent then
 
                 lastTeam = table.clone(bestTeam)
+                lastMode = "normal"
 
-                print("[SUCCESS] SetTeam request dikirim")
+                print("[SUCCESS] SetTeam request sent")
                 print("Team:", table.concat(bestTeam, ", "))
 
             else
