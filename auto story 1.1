@@ -1,15 +1,19 @@
+
 --==================================================
--- AUTO STORY -> RAID GUN 1 -> RAID GUN 2
+-- AUTO STORY -> RAID GUN -> RAID GOLEM
+-- AUTO TEAM SLOT LIONESS
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
 
 local Remotes = RS:WaitForChild("Remotes")
+
 local Setting = Remotes:WaitForChild("Setting")
 local Story = Remotes:WaitForChild("Story")
 local Raid = Remotes:WaitForChild("Raid")
 local Evolve = Remotes:WaitForChild("Evolve")
+local TeamSlot = Remotes:WaitForChild("TeamSlot")
 
 --==================================================
 -- CONFIGURATION
@@ -22,11 +26,20 @@ local LEVEL_CHECK_INTERVAL = 30
 local HERO_TARGET_LEVEL = 60
 local RAID2_TARGET_LEVEL = 81
 
+local LIONESS_ID = "sc_lioness"
+local LIONESS_TARGET_LEVEL = 60
+local LIONESS_TARGET_VALUE = 5
+
 local CHECK_DELAY = 0.3
+
+local GOLEM_INTERVAL = 10
+local GOLEM_TARGET_PLAYERS = 4
 
 local RUNNING = true
 local busy = false
+
 local RAID_MODE = false
+local GOLEM_MODE = false
 
 local RAID_TIER = 1
 
@@ -47,7 +60,7 @@ local function GetData()
 end
 
 --==================================================
--- FIND PLAYER LEVEL AND EXP
+-- FIND VALUE
 --==================================================
 
 local function FindValue(tbl, names)
@@ -75,6 +88,10 @@ local function FindValue(tbl, names)
         end
     end
 end
+
+--==================================================
+-- PLAYER STATS
+--==================================================
 
 local function GetStats()
     local data = GetData()
@@ -131,6 +148,59 @@ local function BothHeroesLevel80()
 end
 
 --==================================================
+-- CHECK SC_LIONESS
+--==================================================
+
+local function GetLionessStatus()
+    local data = GetData()
+
+    if not data then
+        return false, 0, 0, 0
+    end
+
+    -- OWNERSHIP
+    local amount = tonumber(data[LIONESS_ID]) or 0
+
+    -- LEVEL
+    local level = tonumber(
+        data.lv and data.lv[LIONESS_ID]
+    ) or 0
+
+    -- VALUE
+    local owned = data.owned
+        and data.owned[LIONESS_ID]
+
+    local value = 0
+
+    if type(owned) == "table" then
+        value = tonumber(owned.value) or 0
+    elseif type(owned) == "number" then
+        value = owned
+    end
+
+    local qualified =
+        amount > 0
+        and level >= LIONESS_TARGET_LEVEL
+        and value >= LIONESS_TARGET_VALUE
+
+    return qualified, amount, level, value
+end
+
+local function CheckLioness()
+    local qualified, amount, level, value =
+        GetLionessStatus()
+
+    print(
+        "[LIONESS CHECK]",
+        "Owned:", amount,
+        "| Level:", level,
+        "| Value:", value
+    )
+
+    return qualified
+end
+
+--==================================================
 -- UPDATE RAID TIER
 --==================================================
 
@@ -140,7 +210,7 @@ local function UpdateRaidTier()
     if newTier ~= RAID_TIER then
         RAID_TIER = newTier
 
-        print("[AUTO RAID] TIER CHANGED TO:", RAID_TIER)
+        print("[AUTO RAID] TIER CHANGED:", RAID_TIER)
     end
 
     return RAID_TIER
@@ -213,15 +283,138 @@ local function CraftMedals()
 end
 
 --==================================================
--- CREATE AND START RAID
+-- AUTO RAID GOLEM
+--==================================================
+
+local function StartGolemMode()
+    if GOLEM_MODE then
+        return
+    end
+
+    print("================================")
+    print("[AUTO] LIONESS REQUIREMENTS MET!")
+    print("[AUTO] STOPPING STORY / RAID GUN")
+    print("[AUTO] SWITCHING TO RAID GOLEM")
+    print("================================")
+
+    -- STOP OTHER MODES
+    RUNNING = false
+    RAID_MODE = false
+
+    GOLEM_MODE = true
+
+    -- STOP STORY AUTO
+    pcall(function()
+        Setting:FireServer("storyAuto", false)
+    end)
+
+    -- GOLEM LOOP
+    task.spawn(function()
+
+        while GOLEM_MODE do
+
+            local success, err = pcall(function()
+
+                -- SET TEAM SLOT
+                TeamSlot:FireServer(
+                    2,
+                    nil,
+                    {
+                        "lioness"
+                    }
+                )
+
+                print("[TEAM] Lioness selected")
+
+                task.wait(1)
+
+                -- GET RAID LIST
+                local result = Raid:InvokeServer(
+                    "list",
+                    nil,
+                    nil
+                )
+
+                local parties = result and result.parties
+
+                if type(parties) ~= "table"
+                    or next(parties) == nil then
+
+                    -- CREATE RAID
+                    print("[GOLEM] No party. Creating...")
+
+                    Raid:InvokeServer(
+                        "create",
+                        3,
+                        "rb_golem"
+                    )
+
+                else
+
+                    local party
+
+                    for _, v in pairs(parties) do
+                        if type(v) == "table" and v.id then
+                            party = v
+                            break
+                        end
+                    end
+
+                    if party then
+
+                        print("[GOLEM] Party ID:", party.id)
+                        print("[GOLEM] Players:", party.n)
+
+                        -- JOIN PARTY
+                        Raid:InvokeServer(
+                            "join",
+                            party.id,
+                            nil
+                        )
+
+                        -- START IF PLAYERS >= 2
+                        if tonumber(party.n)
+                            and party.n >= GOLEM_TARGET_PLAYERS then
+
+                            print("[GOLEM] Starting...")
+
+                            Raid:InvokeServer(
+                                "start",
+                                nil,
+                                nil
+                            )
+                        end
+                    end
+                end
+
+            end)
+
+            if not success then
+                warn("[GOLEM ERROR]", err)
+            end
+
+            print("[GOLEM] Repeat in 10 seconds...")
+
+            task.wait(GOLEM_INTERVAL)
+        end
+    end)
+end
+
+--==================================================
+-- AUTO RAID GUN
 --==================================================
 
 local function CreateRaid()
+    if not RAID_MODE or GOLEM_MODE then
+        return
+    end
+
     UpdateRaidTier()
 
     print("[AUTO RAID] Creating RAID GUN Tier:", RAID_TIER)
 
     local ok, err = pcall(function()
+
         Raid:InvokeServer("back")
 
         task.wait(0.3)
@@ -239,6 +432,7 @@ local function CreateRaid()
             nil,
             nil
         )
+
     end)
 
     if not ok then
@@ -247,11 +441,11 @@ local function CreateRaid()
 end
 
 --==================================================
--- AUTO RAID MODE
+-- START RAID GUN MODE
 --==================================================
 
 local function StartRaidMode()
-    if RAID_MODE then
+    if RAID_MODE or GOLEM_MODE then
         return
     end
 
@@ -259,7 +453,7 @@ local function StartRaidMode()
     RUNNING = false
 
     print("[AUTO] Both heroes reached Level 60!")
-    print("[AUTO] Switching to RAID MODE")
+    print("[AUTO] Switching to RAID GUN MODE")
 
     CraftMedals()
 
@@ -268,6 +462,7 @@ local function StartRaidMode()
     print("[AUTO RAID] Starting Gems monitor...")
 
     task.spawn(function()
+
         local lastGems = GetGems()
 
         if lastGems == nil then
@@ -277,8 +472,15 @@ local function StartRaidMode()
 
         print("[AUTO RAID] Initial Gems:", lastGems)
 
-        while RAID_MODE do
+        while RAID_MODE and not GOLEM_MODE do
+
             task.wait(0.3)
+
+            -- CHECK LIONESS FIRST
+            if CheckLioness() then
+                StartGolemMode()
+                break
+            end
 
             UpdateRaidTier()
 
@@ -289,6 +491,7 @@ local function StartRaidMode()
             end
 
             if gems > lastGems then
+
                 print(
                     "[AUTO RAID] Gems increased:",
                     lastGems,
@@ -299,6 +502,7 @@ local function StartRaidMode()
                 lastGems = gems
 
                 CreateRaid()
+
             else
                 lastGems = gems
             end
@@ -307,15 +511,23 @@ local function StartRaidMode()
 end
 
 --==================================================
--- INITIAL CHECK - EVERY 30 SECONDS
+-- INITIAL LEVEL CHECK
 --==================================================
 
 local level, exp
 
 repeat
+
+    -- CHECK LIONESS
+    if CheckLioness() then
+        StartGolemMode()
+        return
+    end
+
     level, exp = GetStats()
 
     if level and exp then
+
         print("[AUTO] Player Level:", level)
 
         if level >= MIN_LEVEL then
@@ -329,6 +541,7 @@ repeat
             LEVEL_CHECK_INTERVAL,
             "seconds."
         )
+
     else
         print("[AUTO] Waiting for player data...")
     end
@@ -342,6 +555,11 @@ print("[AUTO] Minimum level reached!")
 --==================================================
 -- CHECK HERO LEVELS FIRST
 --==================================================
+
+if CheckLioness() then
+    StartGolemMode()
+    return
+end
 
 if BothHeroesLevel60() then
     StartRaidMode()
@@ -364,13 +582,21 @@ StartStory()
 --==================================================
 
 while RUNNING do
+
     task.wait(CHECK_DELAY)
 
-    -- CHECK HERO LEVELS
+    -- CHECK LIONESS
+    if CheckLioness() then
 
+        StartGolemMode()
+        break
+    end
+
+    -- CHECK HERO LEVELS
     if BothHeroesLevel60() then
+
         print("[AUTO] Both heroes Level 60!")
-        print("[AUTO] Switching to RAID MODE")
+        print("[AUTO] Switching to RAID GUN MODE")
 
         StartRaidMode()
         break
@@ -383,8 +609,8 @@ while RUNNING do
     end
 
     -- PLAYER LEVEL UP
-
     if currentLevel > lastLevel then
+
         print(
             "[AUTO STORY] Player Level Up:",
             lastLevel,
@@ -398,8 +624,8 @@ while RUNNING do
         StartStory()
 
     -- EXP RESET
-
     elseif currentExp < lastExp then
+
         print(
             "[AUTO STORY] EXP Reset:",
             lastExp,
@@ -412,8 +638,8 @@ while RUNNING do
         StartStory()
 
     -- NORMAL EXP INCREASE
-
     elseif currentExp >= lastExp + EXP_INTERVAL then
+
         print(
             "[AUTO STORY] EXP Increased:",
             lastExp,
