@@ -27,13 +27,13 @@ end
 local TEAM_SIZE = Defs.TeamSize or 4
 local LOOP_DELAY = 10
 
-local LIONESS_ID = "sc_lioness"
+local LIONESS_ID = "lioness"
 local LIONESS_LEVEL = 60
 local LIONESS_VALUE = 5
 
 -- HERO PRIORITY
 local PRIORITY_HERO = {
-    "sc_lioness",
+    "lioness",
     "tempest",
     "flamemask",
     "scientist",
