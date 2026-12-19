@@ -3,7 +3,7 @@
 --==================================================
 
 local CONFIG = {
-    Interval = 5,
+    Interval = 7,
 
     AutoYes = true,
     AutoReady = true,
