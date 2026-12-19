@@ -1,0 +1,35 @@
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+
+local SecretTold = RS.Remotes.SecretTold
+
+local HERO_ID = "sc_lioness"
+local TARGET_VALUE = 5
+local CHECK_DELAY = 5
+
+while true do
+    local data = UI.Data()
+
+    local jumlah = tonumber(data[HERO_ID]) or 0
+    local owned = data.owned and data.owned[HERO_ID]
+
+    local value = type(owned) == "table"
+        and (tonumber(owned.value) or 0)
+        or 0
+
+    print("[LIONESS] Jumlah:", jumlah, "| Value:", value)
+
+    if jumlah >= 1 and value < TARGET_VALUE then
+        SecretTold:FireServer("lioness")
+        print("[LIONESS] SecretTold dijalankan")
+    elseif value >= TARGET_VALUE then
+        print("[LIONESS] Target tercapai!")
+        break
+    elseif jumlah < 1 then
+        print("[LIONESS] Hero belum dimiliki")
+        break
+    end
+
+    task.wait(CHECK_DELAY)
+end
