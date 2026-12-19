@@ -148,18 +148,16 @@ local function BothHeroesLevel80()
 end
 
 --==================================================
--- CHECK SC_LIONESS
+-- CHECK LIONESS
+-- LEVEL + VALUE ONLY
 --==================================================
 
 local function GetLionessStatus()
     local data = GetData()
 
     if not data then
-        return false, 0, 0, 0
+        return false, 0, 0
     end
-
-    -- OWNERSHIP
-    local amount = tonumber(data[LIONESS_ID]) or 0
 
     -- LEVEL
     local level = tonumber(
@@ -179,21 +177,19 @@ local function GetLionessStatus()
     end
 
     local qualified =
-        amount > 0
-        and level >= LIONESS_TARGET_LEVEL
+        level >= LIONESS_TARGET_LEVEL
         and value >= LIONESS_TARGET_VALUE
 
-    return qualified, amount, level, value
+    return qualified, level, value
 end
 
 local function CheckLioness()
-    local qualified, amount, level, value =
+    local qualified, level, value =
         GetLionessStatus()
 
     print(
         "[LIONESS CHECK]",
-        "Owned:", amount,
-        "| Level:", level,
+        "Level:", level,
         "| Value:", value
     )
 
@@ -372,7 +368,7 @@ local function StartGolemMode()
                             nil
                         )
 
-                        -- START IF PLAYERS >= 2
+                        -- START IF PLAYERS >= 4
                         if tonumber(party.n)
                             and party.n >= GOLEM_TARGET_PLAYERS then
 
