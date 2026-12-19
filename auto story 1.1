@@ -1,8 +1,6 @@
 
 --==================================================
--- AUTO STORY UNTIL FLAMEMASK & TEMPEST LEVEL 60
--- CRAFT MEDALS
--- THEN AUTO RAID GUN
+-- AUTO STORY -> RAID GUN 1 -> RAID GUN 2
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -20,12 +18,17 @@ local Evolve = Remotes:WaitForChild("Evolve")
 
 local EXP_INTERVAL = 24
 local MIN_LEVEL = 10
+
 local HERO_TARGET_LEVEL = 60
+local RAID2_TARGET_LEVEL = 80
+
 local CHECK_DELAY = 0.3
 
 local RUNNING = true
 local busy = false
 local RAID_MODE = false
+
+local RAID_TIER = 1
 
 --==================================================
 -- GET PLAYER DATA
@@ -91,7 +94,7 @@ local function GetStats()
 end
 
 --==================================================
--- GET HERO LEVELS
+-- HERO LEVELS
 --==================================================
 
 local function GetHeroLevel(heroId)
@@ -105,17 +108,50 @@ local function GetHeroLevel(heroId)
 end
 
 local function BothHeroesLevel60()
-    local flameLevel = GetHeroLevel("flamemask")
-    local tempestLevel = GetHeroLevel("tempest")
+    local flame = GetHeroLevel("flamemask")
+    local tempest = GetHeroLevel("tempest")
 
     print(
         "[HERO LEVEL]",
-        "flamemask:", flameLevel,
-        "| tempest:", tempestLevel
+        "Flamemask:", flame,
+        "| Tempest:", tempest
     )
 
-    return flameLevel >= HERO_TARGET_LEVEL
-        and tempestLevel >= HERO_TARGET_LEVEL
+    return flame >= HERO_TARGET_LEVEL
+        and tempest >= HERO_TARGET_LEVEL
+end
+
+local function BothHeroesLevel80()
+    local flame = GetHeroLevel("flamemask")
+    local tempest = GetHeroLevel("tempest")
+
+    print(
+        "[HERO LEVEL]",
+        "Flamemask:", flame,
+        "| Tempest:", tempest
+    )
+
+    return flame >= RAID2_TARGET_LEVEL
+        and tempest >= RAID2_TARGET_LEVEL
+end
+
+--==================================================
+-- UPDATE RAID TIER
+--==================================================
+
+local function UpdateRaidTier()
+    local newTier = BothHeroesLevel80() and 2 or 1
+
+    if newTier ~= RAID_TIER then
+        RAID_TIER = newTier
+
+        print(
+            "[AUTO RAID] TIER CHANGED TO:",
+            RAID_TIER
+        )
+    end
+
+    return RAID_TIER
 end
 
 --==================================================
@@ -159,7 +195,7 @@ end
 --==================================================
 
 local function CraftMedals()
-    print("[EVOLVE] Crafting tempest medal...")
+    print("[EVOLVE] Crafting Tempest Medal...")
 
     local ok1, result1 = pcall(function()
         return Evolve:InvokeServer(
@@ -168,11 +204,11 @@ local function CraftMedals()
         )
     end)
 
-    print("[EVOLVE] tempest:", ok1, result1)
+    print("[EVOLVE] Tempest:", ok1, result1)
 
     task.wait(0.5)
 
-    print("[EVOLVE] Crafting flamemask medal...")
+    print("[EVOLVE] Crafting Flamemask Medal...")
 
     local ok2, result2 = pcall(function()
         return Evolve:InvokeServer(
@@ -181,7 +217,47 @@ local function CraftMedals()
         )
     end)
 
-    print("[EVOLVE] flamemask:", ok2, result2)
+    print("[EVOLVE] Flamemask:", ok2, result2)
+end
+
+--==================================================
+-- CREATE AND START RAID
+--==================================================
+
+local function CreateRaid()
+    -- Always check hero levels before creating raid
+    UpdateRaidTier()
+
+    print(
+        "[AUTO RAID] Creating RAID GUN Tier:",
+        RAID_TIER
+    )
+
+    local ok, err = pcall(function()
+
+        Raid:InvokeServer("back")
+
+        task.wait(0.3)
+
+        Raid:InvokeServer(
+            "create",
+            RAID_TIER,
+            "raid_gun"
+        )
+
+        task.wait(0.3)
+
+        Raid:InvokeServer(
+            "start",
+            nil,
+            nil
+        )
+
+    end)
+
+    if not ok then
+        warn("[AUTO RAID] Error:", err)
+    end
 end
 
 --==================================================
@@ -199,12 +275,16 @@ local function StartRaidMode()
     print("[AUTO] Both heroes reached Level 60!")
     print("[AUTO] Switching to RAID MODE")
 
-    -- CRAFT BOTH MEDALS FIRST
+    -- Craft both medals first
     CraftMedals()
+
+    -- Determine initial raid tier
+    UpdateRaidTier()
 
     print("[AUTO RAID] Starting Gems monitor...")
 
     task.spawn(function()
+
         local lastGems = GetGems()
 
         if lastGems == nil then
@@ -215,7 +295,11 @@ local function StartRaidMode()
         print("[AUTO RAID] Initial Gems:", lastGems)
 
         while RAID_MODE do
+
             task.wait(0.3)
+
+            -- Monitor tier even while waiting for gems
+            UpdateRaidTier()
 
             local gems = GetGems()
 
@@ -234,31 +318,7 @@ local function StartRaidMode()
 
                 lastGems = gems
 
-                local ok, err = pcall(function()
-
-                    Raid:InvokeServer("back")
-
-                    task.wait(0.3)
-
-                    Raid:InvokeServer(
-                        "create",
-                        1,
-                        "raid_gun"
-                    )
-
-                    task.wait(0.3)
-
-                    Raid:InvokeServer(
-                        "start",
-                        nil,
-                        nil
-                    )
-
-                end)
-
-                if not ok then
-                    warn("[AUTO RAID] Error:", err)
-                end
+                CreateRaid()
 
             else
                 lastGems = gems
@@ -280,8 +340,7 @@ end
 
 print("[AUTO] Player Level:", level)
 
--- CHECK HERO LEVELS FIRST
-
+-- Check hero levels first
 if BothHeroesLevel60() then
     StartRaidMode()
     return
@@ -308,11 +367,12 @@ StartStory()
 --==================================================
 
 while RUNNING do
+
     task.wait(CHECK_DELAY)
 
-    -- CHECK BOTH HERO LEVELS
-
+    -- Check both hero levels
     if BothHeroesLevel60() then
+
         print("[AUTO] Both heroes Level 60!")
         print("[AUTO] Switching to RAID MODE")
 
@@ -327,7 +387,6 @@ while RUNNING do
     end
 
     -- PLAYER LEVEL UP
-
     if currentLevel > lastLevel then
 
         print(
@@ -343,7 +402,6 @@ while RUNNING do
         StartStory()
 
     -- EXP RESET
-
     elseif currentExp < lastExp then
 
         print(
@@ -358,7 +416,6 @@ while RUNNING do
         StartStory()
 
     -- NORMAL EXP INCREASE
-
     elseif currentExp >= lastExp + EXP_INTERVAL then
 
         print(
