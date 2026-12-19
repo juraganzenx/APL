@@ -33,7 +33,7 @@ local LIONESS_VALUE = 5
 
 -- HERO PRIORITY
 local PRIORITY_HERO = {
-    ""sc_lioness",
+    "sc_lioness",
     "tempest",
     "flamemask",
     "scientist",
