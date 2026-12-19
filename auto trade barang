@@ -1,0 +1,71 @@
+--==================================================
+-- TRADE AUTO CONFIG
+--==================================================
+
+local CONFIG = {
+    Interval = 5,
+
+    AutoYes = true,
+    AutoReady = true,
+    AutoAddLioness = true,
+
+    TradeID = 10020183324,
+    ItemName = "sc_lioness",
+    ItemType = "egg",
+}
+
+--==================================================
+-- SERVICES
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+local Trade = RS.Remotes.Trade
+
+--==================================================
+-- MAIN LOOP
+--==================================================
+
+while true do
+
+    -- YES
+    if CONFIG.AutoYes then
+        task.spawn(function()
+            pcall(function()
+                Trade:InvokeServer("yes", CONFIG.TradeID)
+            end)
+        end)
+    end
+
+    -- READY
+    if CONFIG.AutoReady then
+        task.spawn(function()
+            pcall(function()
+                Trade:InvokeServer("ready", true)
+            end)
+        end)
+    end
+
+    -- ADD LIONESS
+    if CONFIG.AutoAddLioness then
+        task.spawn(function()
+            pcall(function()
+                local data = UI.Data()
+                local jumlah = data[CONFIG.ItemName] or 0
+
+                if jumlah > 0 then
+                    Trade:InvokeServer(
+                        "add",
+                        CONFIG.ItemType,
+                        CONFIG.ItemName,
+                        jumlah
+                    )
+
+                    print("[TRADE] " .. CONFIG.ItemName .. ": " .. jumlah)
+                end
+            end)
+        end)
+    end
+
+    task.wait(CONFIG.Interval)
+end
