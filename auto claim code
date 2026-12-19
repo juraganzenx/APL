@@ -8,7 +8,9 @@ local Codes = {
     "100KCCU",
     "50KCCU",
     "40KCCU",
-    "60KCCU"
+    "60KCCU",
+    "CONTRACTQUEEN"
+    "
 }
 
 local function PrintTable(data, indent)
