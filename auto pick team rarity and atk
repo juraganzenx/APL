@@ -3,6 +3,7 @@
 -- AUTO PICK BEST HERO
 -- PRIORITY + RARITY + ATK
 -- AUTO LIONESS MODE
+-- SETTEAM METHOD
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -10,8 +11,6 @@ local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
 local Defs = require(RS.Shared.Defs)
 local Net = require(RS.Shared.Net)
-
-local TeamSlot = RS.Remotes:WaitForChild("TeamSlot")
 
 local getups = (debug and debug.getupvalues) or getupvalues
 
@@ -71,6 +70,7 @@ end
 
 --==================================================
 -- CHECK LIONESS
+-- LEVEL + VALUE ONLY
 --==================================================
 
 local function CheckLioness(data)
@@ -79,21 +79,20 @@ local function CheckLioness(data)
         return false
     end
 
-    local ownedData = data.owned
-        and data.owned[LIONESS_ID]
-
-    -- CHECK OWNERSHIP
-    if type(ownedData) ~= "table" then
-        return false
-    end
-
-    -- CHECK LEVEL
     local level = tonumber(
         data.lv and data.lv[LIONESS_ID]
     ) or 0
 
-    -- CHECK VALUE
-    local value = tonumber(ownedData.value) or 0
+    local ownedData = data.owned
+        and data.owned[LIONESS_ID]
+
+    local value = 0
+
+    if type(ownedData) == "table" then
+        value = tonumber(ownedData.value) or 0
+    elseif type(ownedData) == "number" then
+        value = ownedData
+    end
 
     print(
         "[LIONESS CHECK]",
@@ -131,6 +130,41 @@ local function SameTeam(a, b)
 end
 
 --==================================================
+-- SEND TEAM
+--==================================================
+
+local function SendTeam(team, mode)
+
+    local modeChanged = lastMode ~= mode
+    local teamChanged = not SameTeam(team, lastTeam)
+
+    if not modeChanged and not teamChanged then
+        print("[SKIP] Team masih sama")
+        return
+    end
+
+    print("[AUTO PICK] Sending SetTeam...")
+
+    local sent, err = pcall(function()
+        Net.Event("SetTeam"):FireServer(team)
+    end)
+
+    if sent then
+
+        lastTeam = table.clone(team)
+        lastMode = mode
+
+        print("[SUCCESS] SetTeam request sent")
+        print("[TEAM]", table.concat(team, ", "))
+
+    else
+
+        warn("[FAILED]", err)
+
+    end
+end
+
+--==================================================
 -- MAIN LOOP
 --==================================================
 
@@ -151,7 +185,7 @@ while true do
     end
 
     --==================================================
-    -- CHECK LIONESS MODE FIRST
+    -- LIONESS MODE
     --==================================================
 
     if CheckLioness(data) then
@@ -162,31 +196,14 @@ while true do
         print("[AUTO PICK] USING LIONESS ONLY")
         print("================================")
 
-        -- SEND TEAM SLOT
-        local sent, err = pcall(function()
+        -- LIONESS SLOT 1 ONLY
+        local bestTeam = {
+            [1] = "lioness"
+        }
 
-            TeamSlot:FireServer(
-                2,
-                nil,
-                {
-                    "lioness"
-                }
-            )
+        print("[LIONESS] Slot 1: lioness")
 
-        end)
-
-        if sent then
-
-            print("[LIONESS] TeamSlot request sent")
-
-            lastMode = "lioness"
-            lastTeam = nil
-
-        else
-
-            warn("[LIONESS] Failed:", err)
-
-        end
+        SendTeam(bestTeam, "lioness")
 
         task.wait(LOOP_DELAY)
         continue
@@ -249,8 +266,6 @@ while true do
 
     local bestTeam = {}
     local selected = {}
-
-    -- PRIORITY HERO FIRST
 
     print("========== PRIORITY HERO ==========")
 
@@ -325,43 +340,10 @@ while true do
         print("========== FINAL TEAM ==========")
 
         for i, id in ipairs(bestTeam) do
-
             print("Slot", i, ":", id)
-
         end
 
-        local modeChanged = lastMode ~= "normal"
-        local teamChanged = not SameTeam(bestTeam, lastTeam)
-
-        if modeChanged or teamChanged then
-
-            print("[AUTO PICK] Sending SetTeam...")
-
-            local sent, err = pcall(function()
-
-                Net.Event("SetTeam"):FireServer(bestTeam)
-
-            end)
-
-            if sent then
-
-                lastTeam = table.clone(bestTeam)
-                lastMode = "normal"
-
-                print("[SUCCESS] SetTeam request sent")
-                print("Team:", table.concat(bestTeam, ", "))
-
-            else
-
-                warn("[FAILED]", err)
-
-            end
-
-        else
-
-            print("[SKIP] Team masih sama")
-
-        end
+        SendTeam(bestTeam, "normal")
 
     end
 
