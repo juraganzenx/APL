@@ -1,4 +1,3 @@
-
 --==================================================
 -- AUTO STORY -> RAID GUN -> RAID GOLEM
 -- AUTO TEAM: LIONESS ONLY
@@ -150,7 +149,6 @@ end
 
 --==================================================
 -- CHECK LIONESS
--- LEVEL + VALUE ONLY
 --==================================================
 
 local function GetLionessStatus()
@@ -297,16 +295,19 @@ local function StartGolemMode()
     GOLEM_MODE = true
 
     -- STOP STORY AUTO
+
     pcall(function()
         Setting:FireServer("storyAuto", false)
     end)
 
     -- GOLEM LOOP
+
     task.spawn(function()
 
         while GOLEM_MODE do
 
             -- SET TEAM: LIONESS ONLY
+
             local teamOK, teamErr = pcall(function()
                 Net.Event("SetTeam"):FireServer({
                     [1] = "lioness"
@@ -321,7 +322,10 @@ local function StartGolemMode()
 
             task.wait(1)
 
+            --==================================
             -- GET RAID LIST
+            --==================================
+
             local listOK, result = pcall(function()
                 return Raid:InvokeServer(
                     "list",
@@ -331,30 +335,42 @@ local function StartGolemMode()
             end)
 
             if not listOK then
+
                 warn("[GOLEM LIST ERROR]", result)
+
             else
 
                 local parties = result and result.parties
 
+                --==================================
+                -- NO PARTY = START
+                --==================================
+
                 if type(parties) ~= "table"
                     or next(parties) == nil then
 
-                    -- CREATE RAID
-                    print("[GOLEM] No party. Creating...")
+                    print("[GOLEM] No party detected!")
+                    print("[GOLEM] Sending START...")
 
-                    local ok, err = pcall(function()
+                    local startOK, startResult = pcall(function()
                         return Raid:InvokeServer(
-                            "create",
-                            3,
-                            "rb_golem"
+                            "start",
+                            nil,
+                            nil
                         )
                     end)
 
-                    if not ok then
-                        warn("[GOLEM CREATE ERROR]", err)
-                    end
+                    print(
+                        "[GOLEM START]",
+                        startOK,
+                        startResult
+                    )
 
                 else
+
+                    --==================================
+                    -- PARTY FOUND = JOIN
+                    --==================================
 
                     local party
 
@@ -367,10 +383,10 @@ local function StartGolemMode()
 
                     if party then
 
+                        print("[GOLEM] Party found!")
                         print("[GOLEM] Party ID:", party.id)
                         print("[GOLEM] Players:", party.n)
 
-                        -- JOIN PARTY
                         local joinOK, joinResult = pcall(function()
                             return Raid:InvokeServer(
                                 "join",
@@ -379,36 +395,33 @@ local function StartGolemMode()
                             )
                         end)
 
-                        if not joinOK then
-                            warn("[GOLEM JOIN ERROR]", joinResult)
-                        end
+                        print(
+                            "[GOLEM JOIN]",
+                            joinOK,
+                            joinResult
+                        )
 
-                        -- START IF PLAYERS >= 4
-                        if tonumber(party.n)
-                            and party.n >= GOLEM_TARGET_PLAYERS then
+                    else
 
-                            print("[GOLEM] Starting...")
+                        print("[GOLEM] Party data unavailable.")
+                        print("[GOLEM] START skipped.")
 
-                            local startOK, startResult = pcall(function()
-                                return Raid:InvokeServer(
-                                    "start",
-                                    nil,
-                                    nil
-                                )
-                            end)
-
-                            if not startOK then
-                                warn("[GOLEM START ERROR]", startResult)
-                            end
-                        end
                     end
+
                 end
+
             end
 
-            print("[GOLEM] Repeat in", GOLEM_INTERVAL, "seconds...")
+            print(
+                "[GOLEM] Repeat in",
+                GOLEM_INTERVAL,
+                "seconds..."
+            )
 
             task.wait(GOLEM_INTERVAL)
+
         end
+
     end)
 end
 
@@ -489,6 +502,7 @@ local function StartRaidMode()
             task.wait(0.3)
 
             -- CHECK LIONESS FIRST
+
             if CheckLioness() then
                 StartGolemMode()
                 break
@@ -516,9 +530,13 @@ local function StartRaidMode()
                 CreateRaid()
 
             else
+
                 lastGems = gems
+
             end
+
         end
+
     end)
 end
 
@@ -531,6 +549,7 @@ local level, exp
 repeat
 
     -- CHECK LIONESS
+
     if CheckLioness() then
         StartGolemMode()
         return
@@ -555,7 +574,9 @@ repeat
         )
 
     else
+
         print("[AUTO] Waiting for player data...")
+
     end
 
     task.wait(LEVEL_CHECK_INTERVAL)
@@ -598,13 +619,16 @@ while RUNNING do
     task.wait(CHECK_DELAY)
 
     -- CHECK LIONESS
+
     if CheckLioness() then
 
         StartGolemMode()
         break
+
     end
 
     -- CHECK HERO LEVELS
+
     if BothHeroesLevel60() then
 
         print("[AUTO] Both heroes Level 60!")
@@ -612,6 +636,7 @@ while RUNNING do
 
         StartRaidMode()
         break
+
     end
 
     local currentLevel, currentExp = GetStats()
@@ -621,6 +646,7 @@ while RUNNING do
     end
 
     -- PLAYER LEVEL UP
+
     if currentLevel > lastLevel then
 
         print(
@@ -636,6 +662,7 @@ while RUNNING do
         StartStory()
 
     -- EXP RESET
+
     elseif currentExp < lastExp then
 
         print(
@@ -650,6 +677,7 @@ while RUNNING do
         StartStory()
 
     -- NORMAL EXP INCREASE
+
     elseif currentExp >= lastExp + EXP_INTERVAL then
 
         print(
@@ -662,7 +690,9 @@ while RUNNING do
         lastExp = currentExp
 
         StartStory()
+
     end
+
 end
 
 print("[AUTO] Story loop stopped.")
