@@ -225,7 +225,7 @@ local function StartStory()
     print("[AUTO STORY] Starting story...")
 
     local ok, result = pcall(function()
-        return Story:InvokeServer("start", 1, 1)
+        return Story:InvokeServer("start", 100, 100)
     end)
 
     print("[AUTO STORY] Result:", ok, result)
