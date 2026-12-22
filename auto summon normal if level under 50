@@ -72,9 +72,38 @@ local function Summon(heroId)
     end
 end
 
+local function NormalSummon()
+    print("[NORMAL SUMMON]")
+
+    local ok, result = pcall(function()
+        return Roll:InvokeServer(
+            50,
+            nil,
+            nil,
+            nil,
+            "normal"
+        )
+    end)
+
+    if ok then
+        print("[NORMAL SUCCESS]", result)
+    else
+        warn("[NORMAL FAILED]", result)
+    end
+end
+
 print("========== AUTO SUMMON START ==========")
 
 while true do
+    local gems = GetGems()
+
+    print("[GEMS]", gems)
+
+    if gems < MIN_GEMS then
+        warn("[STOP] Gems kurang dari 12.000")
+        break
+    end
+
     local flameValue = GetHeroValue("flamemask")
     local tempestValue = GetHeroValue("tempest")
 
@@ -83,21 +112,15 @@ while true do
         "| Tempest:", tempestValue
     )
 
-    -- Keduanya sudah mencapai target
+    -- KEDUANYA SUDAH VALUE 5
     if flameValue >= TARGET_VALUE
         and tempestValue >= TARGET_VALUE then
 
-        print("[STOP] Kedua hero sudah Value 5")
-        break
-    end
+        print("[MODE] NORMAL SUMMON")
 
-    local gems = GetGems()
-
-    print("[GEMS]", gems)
-
-    if gems < MIN_GEMS then
-        warn("[STOP] Gems kurang dari 12.000")
-        break
+        NormalSummon()
+        task.wait(DELAY)
+        continue
     end
 
     -- SUMMON FLAMEMASK
@@ -108,16 +131,17 @@ while true do
         print("[SKIP] Flamemask sudah Value 5")
     end
 
-    -- Periksa ulang setelah summon
+    -- CEK ULANG GEMS
     gems = GetGems()
-    tempestValue = GetHeroValue("tempest")
 
     if gems < MIN_GEMS then
         warn("[STOP] Gems kurang dari 12.000")
         break
     end
 
-    -- SUMMON TEMPEST
+    -- CEK ULANG TEMPEST
+    tempestValue = GetHeroValue("tempest")
+
     if tempestValue < TARGET_VALUE then
         Summon("tempest")
         task.wait(DELAY)
