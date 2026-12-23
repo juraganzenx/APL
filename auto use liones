@@ -1,35 +1,70 @@
 
+--==================================================
+-- AUTO LIONESS SECRET
+--==================================================
+
+local CONFIG = {
+    HERO_ID = "lioness",
+    BAG_ID = "sc_lioness",
+
+    TARGET_VALUE = 1, -- Ubah target value di sini
+    CHECK_DELAY = 5,  -- Jeda pengecekan (detik)
+
+    AUTO_SECRET = true
+}
+
+--==================================================
+-- SERVICES
+--==================================================
+
 local RS = game:GetService("ReplicatedStorage")
 local UI = require(RS.Client.UI)
 
-local SecretTold = RS.Remotes.SecretTold
+local Level = RS.Remotes.Level
 
-local HERO_ID = "sc_lioness"
-local TARGET_VALUE = 5
-local CHECK_DELAY = 5
+--==================================================
+-- MAIN LOOP
+--==================================================
 
-while true do
+while CONFIG.AUTO_SECRET do
     local data = UI.Data()
 
-    local jumlah = tonumber(data[HERO_ID]) or 0
-    local owned = data.owned and data.owned[HERO_ID]
+    -- Jumlah di Bag
+    local jumlahBag = tonumber(data[CONFIG.BAG_ID]) or 0
+
+    -- Value hero yang sudah dipakai
+    local owned = data.owned and data.owned[CONFIG.HERO_ID]
 
     local value = type(owned) == "table"
         and (tonumber(owned.value) or 0)
         or 0
 
-    print("[LIONESS] Jumlah:", jumlah, "| Value:", value)
+    print("========== LIONESS ==========")
+    print("Bag:", jumlahBag)
+    print("Value:", value)
+    print("Target:", CONFIG.TARGET_VALUE)
 
-    if jumlah >= 1 and value < TARGET_VALUE then
-        SecretTold:FireServer("lioness")
-        print("[LIONESS] SecretTold dijalankan")
-    elseif value >= TARGET_VALUE then
-        print("[LIONESS] Target tercapai!")
+    if jumlahBag <= 0 then
+        print("[STOP] Lioness tidak ada di Bag")
         break
-    elseif jumlah < 1 then
-        print("[LIONESS] Hero belum dimiliki")
+
+    elseif value >= CONFIG.TARGET_VALUE then
+        print("[DONE] Target Value tercapai!")
         break
+
+    else
+        print("[SECRET] Menjalankan Level Secret...")
+
+        local ok, result = pcall(function()
+            return Level:InvokeServer("secret", CONFIG.HERO_ID)
+        end)
+
+        if not ok then
+            warn("[ERROR]", result)
+        end
     end
 
-    task.wait(CHECK_DELAY)
+    task.wait(CONFIG.CHECK_DELAY)
 end
+
+print("[AUTO LIONESS] Selesai")
