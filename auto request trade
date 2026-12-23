@@ -1,0 +1,61 @@
+
+--==================================================
+-- AUTO ASK OTTOKO_STORE
+-- STANDALONE
+--==================================================
+
+local CONFIG = {
+    TargetUsername = "ottoko_store",
+    TradeID = 10020183324,
+
+    CheckInterval = 7,
+    RetryAsk = true
+}
+
+--==================================================
+-- SERVICES
+--==================================================
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+
+local Trade = RS.Remotes.Trade
+
+--==================================================
+-- MAIN LOOP
+--==================================================
+
+local askSent = false
+
+while true do
+    local targetFound = false
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Name:lower() == CONFIG.TargetUsername:lower() then
+            targetFound = true
+            break
+        end
+    end
+
+    if targetFound and (CONFIG.RetryAsk or not askSent) then
+        print("[AUTO ASK] Target ditemukan!")
+
+        local ok, result = pcall(function()
+            return Trade:InvokeServer(
+                "ask",
+                CONFIG.TradeID
+            )
+        end)
+
+        if ok then
+            askSent = true
+            print("[AUTO ASK] Request berhasil dikirim.")
+        else
+            warn("[AUTO ASK] Error:", result)
+        end
+    else
+        print("[AUTO ASK] Menunggu ottoko_store...")
+    end
+
+    task.wait(CONFIG.CheckInterval)
+end
