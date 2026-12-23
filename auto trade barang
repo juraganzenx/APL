@@ -1,3 +1,4 @@
+
 --==================================================
 -- TRADE AUTO CONFIG
 --==================================================
@@ -7,11 +8,17 @@ local CONFIG = {
 
     AutoYes = true,
     AutoReady = true,
-    AutoAddLioness = true,
+    AutoAddItems = true,
 
     TradeID = 10020183324,
-    ItemName = "sc_lioness",
     ItemType = "egg",
+
+    Items = {
+        "sc_lioness",
+        "sc_herox",
+        "sc_moonfang",
+        "sc_soulking"
+    }
 }
 
 --==================================================
@@ -46,22 +53,28 @@ while true do
         end)
     end
 
-    -- ADD LIONESS
-    if CONFIG.AutoAddLioness then
+    -- ADD ITEMS
+    if CONFIG.AutoAddItems then
         task.spawn(function()
             pcall(function()
                 local data = UI.Data()
-                local jumlah = data[CONFIG.ItemName] or 0
 
-                if jumlah > 0 then
-                    Trade:InvokeServer(
-                        "add",
-                        CONFIG.ItemType,
-                        CONFIG.ItemName,
-                        jumlah
-                    )
+                for _, itemName in ipairs(CONFIG.Items) do
+                    local jumlah = tonumber(data[itemName]) or 0
 
-                    print("[TRADE] " .. CONFIG.ItemName .. ": " .. jumlah)
+                    if jumlah > 0 then
+                        Trade:InvokeServer(
+                            "add",
+                            CONFIG.ItemType,
+                            itemName,
+                            jumlah
+                        )
+
+                        print("[TRADE] " .. itemName .. ": " .. jumlah)
+                        task.wait(0.2)
+                    else
+                        print("[TRADE] " .. itemName .. ": Tidak ada")
+                    end
                 end
             end)
         end)
