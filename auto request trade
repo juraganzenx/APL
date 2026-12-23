@@ -5,7 +5,7 @@
 --==================================================
 
 local CONFIG = {
-    TargetUsername = "ottoko_store",
+    TargetUsername = "ottoko_storeaaaaaaaaaaaaaaaaaaa",
     TradeID = 10020183324,
 
     CheckInterval = 7,
