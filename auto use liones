@@ -1,7 +1,7 @@
 
 --==================================================
 -- AUTO LIONESS SECRET
--- BAG CHECK + HERO VALUE CHECK
+-- LOOP UNTIL TARGET VALUE
 --==================================================
 
 local CONFIG = {
@@ -9,9 +9,7 @@ local CONFIG = {
     BAG_ID = "sc_lioness",
 
     TARGET_VALUE = 5,
-    CHECK_DELAY = 5,
-
-    AUTO_SECRET = true
+    CHECK_DELAY = 30
 }
 
 --==================================================
@@ -36,7 +34,6 @@ local function GetLionessData()
     -- Value Lioness yang sudah digunakan
     local owned = data.owned and data.owned[CONFIG.HERO_ID]
 
-    -- Mendukung number maupun table
     local value = type(owned) == "table"
         and (tonumber(owned.value) or 0)
         or (tonumber(owned) or 0)
@@ -48,38 +45,45 @@ end
 -- MAIN LOOP
 --==================================================
 
-while CONFIG.AUTO_SECRET do
-    local jumlahBag, value = GetLionessData()
+while true do
+    local ok, jumlahBag, value = pcall(GetLionessData)
 
-    print("========== LIONESS ==========")
-    print("Jumlah Bag:", jumlahBag)
-    print("Value:", value)
-    print("Target:", CONFIG.TARGET_VALUE)
+    if ok then
+        print("========== LIONESS ==========")
+        print("Jumlah Bag:", jumlahBag)
+        print("Value:", value)
+        print("Target:", CONFIG.TARGET_VALUE)
 
-    -- Target tercapai
-    if value >= CONFIG.TARGET_VALUE then
-        print("[DONE] Target Value tercapai!")
-        break
-
-    -- Tidak ada Lioness di Bag
-    elseif jumlahBag <= 0 then
-        print("[STOP] Lioness tidak ada di Bag")
-        break
-
-    -- Jalankan Secret
-    else
-        print("[SECRET] Menjalankan Level Secret...")
-
-        local ok, result = pcall(function()
-            return Level:InvokeServer("secret", CONFIG.HERO_ID)
-        end)
-
-        if not ok then
-            warn("[ERROR]", result)
+        -- BERHENTI HANYA JIKA TARGET TERCAPAI
+        if value >= CONFIG.TARGET_VALUE then
+            print("[DONE] Target Value tercapai!")
+            break
         end
+
+        -- JIKA MASIH ADA DI BAG
+        if jumlahBag > 0 then
+            print("[SECRET] Menjalankan Level Secret...")
+
+            local success, result = pcall(function()
+                return Level:InvokeServer(
+                    "secret",
+                    CONFIG.HERO_ID
+                )
+            end)
+
+            if not success then
+                warn("[ERROR]", result)
+            end
+        else
+            print("[WAIT] Bag kosong, menunggu...")
+        end
+
+    else
+        warn("[DATA ERROR]", jumlahBag)
     end
 
+    print("[WAIT] Pengecekan berikutnya dalam 30 detik...")
     task.wait(CONFIG.CHECK_DELAY)
 end
 
-print("[AUTO LIONESS] Selesai")
+print("[AUTO LIONESS] Target selesai.")
