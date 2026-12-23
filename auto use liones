@@ -8,7 +8,7 @@ local CONFIG = {
     HERO_ID = "lioness",
     BAG_ID = "sc_lioness",
 
-    TARGET_VALUE = 5,
+    TARGET_VALUE = 1,
     CHECK_DELAY = 30
 }
 
