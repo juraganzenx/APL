@@ -1,16 +1,21 @@
 
 --==================================================
--- TRADE AUTO CONFIG
+-- TRADE AUTO SYSTEM
+-- AUTO ASK + YES + READY + ADD ITEMS
 --==================================================
 
 local CONFIG = {
     Interval = 7,
+    ItemDelay = 0.2,
 
+    AutoAsk = true,
     AutoYes = true,
     AutoReady = true,
     AutoAddItems = true,
 
+    TargetUsername = "ottoko_store",
     TradeID = 10020183324,
+
     ItemType = "egg",
 
     Items = {
@@ -25,9 +30,115 @@ local CONFIG = {
 -- SERVICES
 --==================================================
 
+local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
+
 local UI = require(RS.Client.UI)
 local Trade = RS.Remotes.Trade
+
+--==================================================
+-- STATE
+--==================================================
+
+local targetPresent = false
+local askSent = false
+
+local function IsTarget(player)
+    return player.Name:lower() == CONFIG.TargetUsername:lower()
+end
+
+local function CheckTarget()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if IsTarget(player) then
+            return true
+        end
+    end
+
+    return false
+end
+
+--==================================================
+-- CHECK BAG
+--==================================================
+
+local function GetAvailableItems()
+    local data = UI.Data()
+    local available = {}
+
+    for _, itemName in ipairs(CONFIG.Items) do
+        local jumlah = tonumber(data[itemName]) or 0
+
+        if jumlah > 0 then
+            table.insert(available, {
+                name = itemName,
+                amount = jumlah
+            })
+        end
+    end
+
+    return available
+end
+
+--==================================================
+-- AUTO ASK
+--==================================================
+
+local function SendAsk()
+    if not CONFIG.AutoAsk or askSent then
+        return
+    end
+
+    local ok, available = pcall(GetAvailableItems)
+
+    if not ok then
+        warn("[AUTO ASK] Gagal membaca Bag")
+        return
+    end
+
+    if #available == 0 then
+        print("[AUTO ASK] Bag kosong, menunggu item...")
+        return
+    end
+
+    local success, result = pcall(function()
+        return Trade:InvokeServer("ask", CONFIG.TradeID)
+    end)
+
+    if success then
+        askSent = true
+        print("[AUTO ASK] Request dikirim.")
+    else
+        warn("[AUTO ASK] Error:", result)
+    end
+end
+
+--==================================================
+-- PLAYER JOIN / LEAVE
+--==================================================
+
+local function OnPlayerAdded(player)
+    if IsTarget(player) then
+        targetPresent = true
+        askSent = false
+
+        print("[TARGET] Ottoko masuk!")
+    end
+end
+
+local function OnPlayerRemoving(player)
+    if IsTarget(player) then
+        targetPresent = false
+        askSent = false
+
+        print("[TARGET] Ottoko keluar.")
+    end
+end
+
+Players.PlayerAdded:Connect(OnPlayerAdded)
+Players.PlayerRemoving:Connect(OnPlayerRemoving)
+
+-- Cek jika sudah ada
+targetPresent = CheckTarget()
 
 --==================================================
 -- MAIN LOOP
@@ -35,49 +146,70 @@ local Trade = RS.Remotes.Trade
 
 while true do
 
-    -- YES
-    if CONFIG.AutoYes then
-        task.spawn(function()
-            pcall(function()
-                Trade:InvokeServer("yes", CONFIG.TradeID)
-            end)
-        end)
+    -- Update target status
+    local found = CheckTarget()
+
+    if found ~= targetPresent then
+        targetPresent = found
+
+        if not found then
+            askSent = false
+            print("[TARGET] Ottoko tidak ada.")
+        else
+            askSent = false
+            print("[TARGET] Ottoko terdeteksi.")
+        end
     end
 
-    -- READY
-    if CONFIG.AutoReady then
-        task.spawn(function()
-            pcall(function()
-                Trade:InvokeServer("ready", true)
+    if targetPresent then
+
+        -- AUTO ASK
+        if CONFIG.AutoAsk and not askSent then
+            SendAsk()
+        end
+
+        -- AUTO YES (HANYA SAAT OTTOKO ADA)
+        if CONFIG.AutoYes then
+            task.spawn(function()
+                pcall(function()
+                    Trade:InvokeServer("yes", CONFIG.TradeID)
+                end)
             end)
-        end)
-    end
+        end
 
-    -- ADD ITEMS
-    if CONFIG.AutoAddItems then
-        task.spawn(function()
-            pcall(function()
-                local data = UI.Data()
+        -- AUTO READY
+        if CONFIG.AutoReady then
+            task.spawn(function()
+                pcall(function()
+                    Trade:InvokeServer("ready", true)
+                end)
+            end)
+        end
 
-                for _, itemName in ipairs(CONFIG.Items) do
-                    local jumlah = tonumber(data[itemName]) or 0
+        -- AUTO ADD ITEMS SATU PER SATU
+        if CONFIG.AutoAddItems then
+            task.spawn(function()
+                pcall(function()
+                    local data = UI.Data()
 
-                    if jumlah > 0 then
-                        Trade:InvokeServer(
-                            "add",
-                            CONFIG.ItemType,
-                            itemName,
-                            jumlah
-                        )
+                    for _, itemName in ipairs(CONFIG.Items) do
+                        local jumlah = tonumber(data[itemName]) or 0
 
-                        print("[TRADE] " .. itemName .. ": " .. jumlah)
-                        task.wait(0.2)
-                    else
-                        print("[TRADE] " .. itemName .. ": Tidak ada")
+                        if jumlah > 0 then
+                            Trade:InvokeServer(
+                                "add",
+                                CONFIG.ItemType,
+                                itemName,
+                                jumlah
+                            )
+
+                            print("[TRADE] " .. itemName .. ": " .. jumlah)
+                            task.wait(CONFIG.ItemDelay)
+                        end
                     end
-                end
+                end)
             end)
-        end)
+        end
     end
 
     task.wait(CONFIG.Interval)
