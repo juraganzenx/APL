@@ -282,7 +282,7 @@ local function buatGolem(data, c)
     task.wait(0.3)
     timSebelumRaid()
     Raid:InvokeServer("create", raidState.golem, "rb_golem")
-    task.wait(5)
+    task.wait(0.3)
     Raid:InvokeServer("start", nil, nil)
 end
 
@@ -308,7 +308,7 @@ local function buatRaidGun(data, c)
     task.wait(0.3)
     timSebelumRaid()
     Raid:InvokeServer("create", raidState.gun, "raid_gun")
-    task.wait(5)
+    task.wait(0.3)
     Raid:InvokeServer("start", nil, nil)
 end
 
