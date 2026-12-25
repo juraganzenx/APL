@@ -1,0 +1,43 @@
+local Players = game:GetService("Players")
+local PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local RollBrawl = PlayerGui:WaitForChild("RollBrawl")
+local HUD = RollBrawl:WaitForChild("HUD")
+
+local Keep = {
+    Gems = HUD:WaitForChild("Gems"),
+    panel = HUD:WaitForChild("panel")
+}
+
+local function clean(parent)
+    for _, child in ipairs(parent:GetChildren()) do
+        if child ~= Keep.Gems and child ~= Keep.panel then
+            clean(child)
+
+            -- Jangan hancurkan objek yang merupakan ancestor objek yang dilindungi
+            if not Keep.Gems:IsDescendantOf(child)
+                and not Keep.panel:IsDescendantOf(child) then
+                child:Destroy()
+            end
+        end
+    end
+end
+
+-- Bersihkan semua GUI selain RollBrawl
+for _, gui in ipairs(PlayerGui:GetChildren()) do
+    if gui ~= RollBrawl then
+        gui:Destroy()
+    end
+end
+
+-- Bersihkan RollBrawl selain HUD
+for _, gui in ipairs(RollBrawl:GetChildren()) do
+    if gui ~= HUD then
+        gui:Destroy()
+    end
+end
+
+-- Bersihkan HUD, kecuali Gems dan panel
+clean(HUD)
+
+print("Selesai! Gems dan panel dipertahankan.")
