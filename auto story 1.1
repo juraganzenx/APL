@@ -22,7 +22,6 @@ local MIN_LEVEL = 10
 local LEVEL_CHECK_INTERVAL = 30
 
 local HERO_TARGET_LEVEL = 60
-local RAID2_TARGET_LEVEL = 81
 
 local LIONESS_ID = "lioness"
 local LIONESS_TARGET_LEVEL = 60
@@ -30,16 +29,15 @@ local LIONESS_TARGET_VALUE = 0
 
 local CHECK_DELAY = 0.3
 
-local GOLEM_INTERVAL = 10
-local GOLEM_TARGET_PLAYERS = 4
+-- minimal Team Power untuk tier 1, 2, 3
+local GUN_POWER = { 30000, 69000, 135000 }
+local GOLEM_POWER = { 37000, 86000, 168000 }
 
 local RUNNING = true
 local busy = false
 
 local RAID_MODE = false
 local GOLEM_MODE = false
-
-local RAID_TIER = 1
 
 --==================================================
 -- GET PLAYER DATA
@@ -137,14 +135,6 @@ local function BothHeroesLevel60()
         and tempest >= HERO_TARGET_LEVEL
 end
 
-local function BothHeroesLevel80()
-    local flame = GetHeroLevel("flamemask")
-    local tempest = GetHeroLevel("tempest")
-
-    return flame >= RAID2_TARGET_LEVEL
-        and tempest >= RAID2_TARGET_LEVEL
-end
-
 --==================================================
 -- CHECK LIONESS
 -- LEVEL + VALUE ONLY
@@ -193,18 +183,66 @@ local function CheckLioness()
 end
 
 --==================================================
--- UPDATE RAID TIER
+-- TEAM POWER & TIER
 --==================================================
 
-local function UpdateRaidTier()
-    local newTier = BothHeroesLevel80() and 2 or 1
+local player = game:GetService("Players").LocalPlayer
 
-    if newTier ~= RAID_TIER then
-        RAID_TIER = newTier
-        print("[AUTO RAID] TIER CHANGED:", RAID_TIER)
+local function GetTeamPower()
+    local obj = player:FindFirstChild("PlayerGui")
+
+    for _, name in ipairs({ "RollBrawl", "HUD", "panel", "TeamPower", "Label" }) do
+        obj = obj and obj:FindFirstChild(name)
     end
 
-    return RAID_TIER
+    if not obj then
+        return nil
+    end
+
+    -- "98,000" -> 98000
+    local digits = obj.Text:gsub("%D", "")
+    return tonumber(digits)
+end
+
+local function GetTier(requirements)
+    local power = GetTeamPower()
+
+    if not power then
+        return nil
+    end
+
+    for tier = #requirements, 1, -1 do
+        if power >= requirements[tier] then
+            return tier, power
+        end
+    end
+
+    return nil, power
+end
+
+local function RunRaid(raidName, requirements)
+    local tier, power = GetTier(requirements)
+
+    if not tier then
+        warn("[RAID] Power belum cukup / tidak terbaca:", power)
+        return false
+    end
+
+    print("[RAID]", raidName, "Tier:", tier, "| Power:", power)
+
+    local ok, err = pcall(function()
+        Raid:InvokeServer("back")
+        task.wait(0.3)
+        Raid:InvokeServer("create", tier, raidName)
+        task.wait(0.3)
+        Raid:InvokeServer("start", nil, nil)
+    end)
+
+    if not ok then
+        warn("[RAID] Error:", err)
+    end
+
+    return ok
 end
 
 --==================================================
@@ -299,138 +337,29 @@ local function StartGolemMode()
 
     -- GOLEM LOOP
     task.spawn(function()
+        local lastGems = GetGems() or 0
+        local pending = true
 
         while GOLEM_MODE do
-
-            -- GET RAID LIST
-            local listOK, result = pcall(function()
-                return Raid:InvokeServer(
-                    "list",
-                    nil,
-                    nil
-                )
-            end)
-
-            if not listOK then
-                warn("[GOLEM LIST ERROR]", result)
-            else
-
-                local parties = result and result.parties
-
-                if type(parties) ~= "table"
-                    or next(parties) == nil then
-
-                    -- TRY START FIRST
-                    print("[GOLEM] No party. Trying START first...")
-
-                    local startOK, startResult = pcall(function()
-                        return Raid:InvokeServer(
-                            "start",
-                            nil,
-                            nil
-                        )
-                    end)
-
-                    print(
-                        "[GOLEM] Start attempt:",
-                        startOK,
-                        startResult
-                    )
-
-                    task.wait(0.5)
-
-                    -- CREATE PARTY AFTER START
-                    print("[GOLEM] Creating new party...")
-
-                    local createOK, createResult = pcall(function()
-                        return Raid:InvokeServer(
-                            "create",
-                            3,
-                            "rb_golem"
-                        )
-                    end)
-
-                    if not createOK then
-                        warn("[GOLEM CREATE ERROR]", createResult)
-                    else
-                        print("[GOLEM] Create result:", createResult)
-                    end
-
+            if pending then
+                if RunRaid("rb_golem", GOLEM_POWER) then
+                    pending = false
                 else
-
-                    local party
-
-                    for _, v in pairs(parties) do
-                        if type(v) == "table" and v.id then
-                            party = v
-                            break
-                        end
-                    end
-
-                    if party then
-
-                        print("[GOLEM] Party ID:", party.id)
-                        print("[GOLEM] Players:", party.n)
-
-                        -- JOIN PARTY
-                        local joinOK, joinResult = pcall(function()
-                            return Raid:InvokeServer(
-                                "join",
-                                party.id,
-                                nil
-                            )
-                        end)
-
-                        if not joinOK then
-                            warn("[GOLEM JOIN ERROR]", joinResult)
-                        else
-                            print("[GOLEM] Join result:", joinResult)
-                        end
-
-                        -- START IF NIL OR PLAYERS >= 4
-                        local playerCount = tonumber(party.n)
-
-                        if party.n == nil
-                            or (playerCount and playerCount >= GOLEM_TARGET_PLAYERS) then
-
-                            print(
-                                "[GOLEM] Starting...",
-                                "Players:",
-                                party.n
-                            )
-
-                            local startOK, startResult = pcall(function()
-                                return Raid:InvokeServer(
-                                    "start",
-                                    nil,
-                                    nil
-                                )
-                            end)
-
-                            if not startOK then
-                                warn("[GOLEM START ERROR]", startResult)
-                            else
-                                print("[GOLEM] Start result:", startResult)
-                            end
-
-                        else
-                            print(
-                                "[GOLEM] Waiting for players:",
-                                party.n,
-                                "/",
-                                GOLEM_TARGET_PLAYERS
-                            )
-                        end
-
-                    else
-                        warn("[GOLEM] No valid party ID found.")
-                    end
+                    task.wait(10)
                 end
             end
 
-            print("[GOLEM] Repeat in", GOLEM_INTERVAL, "seconds...")
+            task.wait(0.3)
 
-            task.wait(GOLEM_INTERVAL)
+            local gems = GetGems()
+
+            if gems then
+                if gems > lastGems then
+                    pending = true
+                end
+
+                lastGems = gems
+            end
         end
     end)
 end
@@ -441,38 +370,10 @@ end
 
 local function CreateRaid()
     if not RAID_MODE or GOLEM_MODE then
-        return
+        return false
     end
 
-    UpdateRaidTier()
-
-    print("[AUTO RAID] Creating RAID GUN Tier:", RAID_TIER)
-
-    local ok, err = pcall(function()
-
-        Raid:InvokeServer("back")
-
-        task.wait(0.3)
-
-        Raid:InvokeServer(
-            "create",
-            RAID_TIER,
-            "raid_gun"
-        )
-
-        task.wait(5)
-
-        Raid:InvokeServer(
-            "start",
-            nil,
-            nil
-        )
-
-    end)
-
-    if not ok then
-        warn("[AUTO RAID] Error:", err)
-    end
+    return RunRaid("raid_gun", GUN_POWER)
 end
 
 --==================================================
@@ -492,8 +393,6 @@ local function StartRaidMode()
 
     CraftMedals()
 
-    UpdateRaidTier()
-
     print("[AUTO RAID] Starting Gems monitor...")
 
     task.spawn(function()
@@ -507,6 +406,8 @@ local function StartRaidMode()
 
         print("[AUTO RAID] Initial Gems:", lastGems)
 
+        local pending = false
+
         while RAID_MODE and not GOLEM_MODE do
 
             task.wait(0.3)
@@ -517,29 +418,23 @@ local function StartRaidMode()
                 break
             end
 
-            UpdateRaidTier()
-
             local gems = GetGems()
 
-            if gems == nil then
-                continue
+            if gems then
+                if gems > lastGems then
+                    print("[AUTO RAID] Gems increased:", lastGems, "->", gems)
+                    pending = true
+                end
+
+                lastGems = gems
             end
 
-            if gems > lastGems then
-
-                print(
-                    "[AUTO RAID] Gems increased:",
-                    lastGems,
-                    "->",
-                    gems
-                )
-
-                lastGems = gems
-
-                CreateRaid()
-
-            else
-                lastGems = gems
+            if pending then
+                if CreateRaid() then
+                    pending = false
+                else
+                    task.wait(10)
+                end
             end
         end
     end)
