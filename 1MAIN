@@ -203,31 +203,27 @@ ulang("team", function(c)
     local Defs = modul("Shared", "Defs")
     local tim = {}
 
-    if levelHero(data, "lioness") >= c.lionessLevel and nilaiHero(data, "lioness") >= c.lionessValue then
-        tim = { "lioness" }
-    else
-        local ukuran = Defs.TeamSize or 4
-        local dipilih, semua = {}, {}
-        for id in pairs(data.owned) do
-            local def = Defs.Chars[id]
-            if def then
-                table.insert(semua, { id = id, rarity = tonumber(def.rarity) or 0, atk = tonumber(def.atk) or 0 })
-            end
+    local ukuran = Defs.TeamSize or 4
+    local dipilih, semua = {}, {}
+    for id in pairs(data.owned) do
+        local def = Defs.Chars[id]
+        if def then
+            table.insert(semua, { id = id, rarity = tonumber(def.rarity) or 0, atk = tonumber(def.atk) or 0 })
         end
-        table.sort(semua, function(a, b)
-            if a.rarity ~= b.rarity then return a.rarity > b.rarity end
-            if a.atk ~= b.atk then return a.atk > b.atk end
-            return tostring(a.id) < tostring(b.id)
-        end)
-        for _, id in ipairs(daftar(c.priority)) do
-            if #tim < ukuran and data.owned[id] and Defs.Chars[id] and not dipilih[id] then
-                table.insert(tim, id); dipilih[id] = true
-            end
+    end
+    table.sort(semua, function(a, b)
+        if a.rarity ~= b.rarity then return a.rarity > b.rarity end
+        if a.atk ~= b.atk then return a.atk > b.atk end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    for _, id in ipairs(daftar(c.priority)) do
+        if #tim < ukuran and data.owned[id] and Defs.Chars[id] and not dipilih[id] then
+            table.insert(tim, id); dipilih[id] = true
         end
-        for _, h in ipairs(semua) do
-            if #tim < ukuran and not dipilih[h.id] then
-                table.insert(tim, h.id); dipilih[h.id] = true
-            end
+    end
+    for _, h in ipairs(semua) do
+        if #tim < ukuran and not dipilih[h.id] then
+            table.insert(tim, h.id); dipilih[h.id] = true
         end
     end
 
@@ -240,25 +236,9 @@ ulang("team", function(c)
 end, function() timTerakhir = nil end)
 
 --==================================================
--- AUTO STORY -> RAID GUN -> RAID GOLEM
+-- AUTO RAID GUN -> RAID GOLEM
 --==================================================
-local story = { mode = nil }
-
-local function mulaiStory()
-    pcall(function() remote("Story"):InvokeServer("start", 100, 100) end)
-end
-
-local function cariAngka(tbl, names, dalam)
-    if type(tbl) ~= "table" or dalam > 4 then return nil end
-    for k, v in pairs(tbl) do
-        if type(v) == "number" and names[tostring(k):lower()] then return v end
-    end
-    for _, v in pairs(tbl) do
-        local r = cariAngka(v, names, dalam + 1)
-        if r ~= nil then return r end
-    end
-    return nil
-end
+local raidState = { mode = nil }
 
 -- Team Power dari HUD. Teksnya "98.000" (titik = ribuan). Akhiran K/M/B juga dibaca.
 local function bacaPower()
@@ -280,12 +260,6 @@ end
 
 -- Golem: alurnya sama dengan Raid Gun (back, create, start), tanpa join party orang lain
 local function buatGolem(data, c)
-    -- Lioness solo hanya kalau Lioness-nya memenuhi syarat; selain itu team dibiarkan
-    if data.owned and data.owned.lioness and levelHero(data, "lioness") >= c.lionessLevel
-        and nilaiHero(data, "lioness") >= c.lionessValue then
-        pcall(function() modul("Shared", "Net").Event("SetTeam"):FireServer({ "lioness" }) end)
-        task.wait(1)
-    end
     local Raid = remote("Raid")
     Raid:InvokeServer("back")
     task.wait(0.3)
@@ -295,17 +269,17 @@ local function buatGolem(data, c)
 end
 
 local function golem(data, c)
-    if story.mode ~= "golem" then
-        story.mode = "golem"
-        story.gems = tonumber(data.gems) or 0
-        print("[STORY] Pindah ke RAID GOLEM")
+    if raidState.mode ~= "golem" then
+        raidState.mode = "golem"
+        raidState.gems = tonumber(data.gems) or 0
+        print("[RAID] Pindah ke RAID GOLEM")
         pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
         buatGolem(data, c) -- raid pertama langsung dibuat
         return 0.3
     end
     local gems = tonumber(data.gems) or 0
-    local naik = gems > story.gems
-    story.gems = gems
+    local naik = gems > raidState.gems
+    raidState.gems = gems
     if naik then buatGolem(data, c) end
     return 0.3
 end
@@ -321,10 +295,10 @@ local function buatRaidGun(data, c)
 end
 
 local function raid(data, c)
-    if story.mode ~= "raid" then
-        story.mode = "raid"
-        story.gems = tonumber(data.gems) or 0
-        print("[STORY] Pindah ke RAID GUN")
+    if raidState.mode ~= "raid" then
+        raidState.mode = "raid"
+        raidState.gems = tonumber(data.gems) or 0
+        print("[RAID] Pindah ke RAID GUN")
         pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
         local Evolve = remote("Evolve")
         pcall(function() Evolve:InvokeServer("tempest", "craftmedal") end)
@@ -335,46 +309,31 @@ local function raid(data, c)
     end
     -- berikutnya: raid baru setiap gems bertambah (raid sebelumnya selesai)
     local gems = tonumber(data.gems) or 0
-    local naik = gems > story.gems
-    story.gems = gems
+    local naik = gems > raidState.gems
+    raidState.gems = gems
     if naik then buatRaidGun(data, c) end
     return 0.3
 end
 
+-- id tetap "story" supaya tombol ON/OFF di panel tidak perlu diubah
 ulang("story", function(c)
     local data = GetData()
     if not data then return 5 end
 
-    -- Mode hanya naik (story -> raid gun -> golem), supaya tidak bolak-balik saat team diganti
+    -- Mode hanya naik (raid gun -> golem), supaya tidak bolak-balik saat team diganti
     local power = bacaPower()
-    if story.mode == "golem" or (power and power > (c.golemPower or 200000)) then
+    if raidState.mode == "golem" or (power and power > (c.golemPower or 50000)) then
         return golem(data, c)
     end
-    if story.mode == "raid" or (power and power > (c.raidPower or 40000)) then
+    if raidState.mode == "raid" or (power and power > (c.raidPower or 40000)) then
         return raid(data, c)
     end
     if not power then
-        print("[STORY] Menunggu Team Power muncul di HUD")
-        return 5
+        print("[RAID] Menunggu Team Power muncul di HUD")
     end
-
-    local level = tonumber(data.level)
-    local exp = cariAngka(data, { exp = true, xp = true, experience = true }, 0)
-    if not level or level < c.minLevel then return 30 end
-
-    if not exp then return 30 end
-    if story.mode ~= "story" then
-        story.mode, story.level, story.exp = "story", level, exp
-        remote("Setting"):FireServer("storyAuto", true)
-        mulaiStory()
-    elseif level > story.level or exp < story.exp or exp >= story.exp + c.expStep then
-        story.level, story.exp = level, exp
-        mulaiStory()
-    end
-    return 0.3
+    return 5
 end, function()
-    if story.mode == "story" then remote("Setting"):FireServer("storyAuto", false) end
-    story.mode = nil
+    raidState.mode = nil
 end)
 
 --==================================================
