@@ -260,14 +260,37 @@ local function cariAngka(tbl, names, dalam)
     return nil
 end
 
+-- Team Power dari HUD. Teksnya "98.000" (titik = ribuan). Akhiran K/M/B juga dibaca.
+local function bacaPower()
+    local obj = player:FindFirstChild("PlayerGui")
+    for _, nama in ipairs({ "RollBrawl", "HUD", "panel", "TeamPower", "Label" }) do
+        obj = obj and obj:FindFirstChild(nama)
+    end
+    if not obj then return nil end
+    local teks = tostring(obj.Text):gsub("<[^>]*>", "")
+    local angka, akhiran = teks:match("(%d[%d%.,]*)%s*([KkMmBb]?)")
+    if not angka then return nil end
+    if akhiran ~= "" then
+        local kali = ({ k = 1e3, m = 1e6, b = 1e9 })[akhiran:lower()]
+        local n = tonumber((angka:gsub(",", ".")))
+        return n and n * kali
+    end
+    return tonumber((angka:gsub("%D", "")))
+end
+
 local function golem(c)
     if story.mode ~= "golem" then
         story.mode = "golem"
         pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
         print("[STORY] Pindah ke RAID GOLEM")
     end
-    pcall(function() modul("Shared", "Net").Event("SetTeam"):FireServer({ "lioness" }) end)
-    task.wait(1)
+    -- Lioness solo hanya kalau Lioness-nya memenuhi syarat; selain itu team dibiarkan
+    local data = GetData()
+    if levelHero(data, "lioness") >= c.lionessLevel and data.owned and data.owned.lioness
+        and nilaiHero(data, "lioness") >= c.lionessValue then
+        pcall(function() modul("Shared", "Net").Event("SetTeam"):FireServer({ "lioness" }) end)
+        task.wait(1)
+    end
     local Raid = remote("Raid")
     local hasil = Raid:InvokeServer("list", nil, nil)
     local parties = type(hasil) == "table" and hasil.parties
@@ -290,29 +313,34 @@ local function golem(c)
     return c.golemInterval
 end
 
+local function buatRaidGun(data, c)
+    local tier = (levelHero(data, "flamemask") >= c.tier2Level and levelHero(data, "tempest") >= c.tier2Level) and 2 or 1
+    local Raid = remote("Raid")
+    Raid:InvokeServer("back")
+    task.wait(0.3)
+    Raid:InvokeServer("create", tier, "raid_gun")
+    task.wait(5)
+    Raid:InvokeServer("start", nil, nil)
+end
+
 local function raid(data, c)
     if story.mode ~= "raid" then
         story.mode = "raid"
         story.gems = tonumber(data.gems) or 0
         print("[STORY] Pindah ke RAID GUN")
+        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
         local Evolve = remote("Evolve")
         pcall(function() Evolve:InvokeServer("tempest", "craftmedal") end)
         task.wait(0.5)
         pcall(function() Evolve:InvokeServer("flamemask", "craftmedal") end)
+        buatRaidGun(data, c) -- raid pertama langsung dibuat
         return 0.3
     end
+    -- berikutnya: raid baru setiap gems bertambah (raid sebelumnya selesai)
     local gems = tonumber(data.gems) or 0
     local naik = gems > story.gems
     story.gems = gems
-    if naik then
-        local tier = (levelHero(data, "flamemask") >= c.tier2Level and levelHero(data, "tempest") >= c.tier2Level) and 2 or 1
-        local Raid = remote("Raid")
-        Raid:InvokeServer("back")
-        task.wait(0.3)
-        Raid:InvokeServer("create", tier, "raid_gun")
-        task.wait(5)
-        Raid:InvokeServer("start", nil, nil)
-    end
+    if naik then buatRaidGun(data, c) end
     return 0.3
 end
 
@@ -320,17 +348,22 @@ ulang("story", function(c)
     local data = GetData()
     if not data then return 5 end
 
-    if levelHero(data, "lioness") >= c.lionessLevel and nilaiHero(data, "lioness") >= c.lionessValue then
+    -- Mode hanya naik (story -> raid gun -> golem), supaya tidak bolak-balik saat team diganti
+    local power = bacaPower()
+    if story.mode == "golem" or (power and power > (c.golemPower or 200000)) then
         return golem(c)
+    end
+    if story.mode == "raid" or (power and power > (c.raidPower or 40000)) then
+        return raid(data, c)
+    end
+    if not power then
+        print("[STORY] Menunggu Team Power muncul di HUD")
+        return 5
     end
 
     local level = tonumber(data.level)
     local exp = cariAngka(data, { exp = true, xp = true, experience = true }, 0)
     if not level or level < c.minLevel then return 30 end
-
-    if levelHero(data, "flamemask") >= c.heroLevel and levelHero(data, "tempest") >= c.heroLevel then
-        return raid(data, c)
-    end
 
     if not exp then return 30 end
     if story.mode ~= "story" then
