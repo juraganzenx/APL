@@ -278,39 +278,36 @@ local function bacaPower()
     return tonumber((angka:gsub("%D", "")))
 end
 
-local function golem(c)
-    if story.mode ~= "golem" then
-        story.mode = "golem"
-        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
-        print("[STORY] Pindah ke RAID GOLEM")
-    end
+-- Golem: alurnya sama dengan Raid Gun (back, create, start), tanpa join party orang lain
+local function buatGolem(data, c)
     -- Lioness solo hanya kalau Lioness-nya memenuhi syarat; selain itu team dibiarkan
-    local data = GetData()
-    if levelHero(data, "lioness") >= c.lionessLevel and data.owned and data.owned.lioness
+    if data.owned and data.owned.lioness and levelHero(data, "lioness") >= c.lionessLevel
         and nilaiHero(data, "lioness") >= c.lionessValue then
         pcall(function() modul("Shared", "Net").Event("SetTeam"):FireServer({ "lioness" }) end)
         task.wait(1)
     end
     local Raid = remote("Raid")
-    local hasil = Raid:InvokeServer("list", nil, nil)
-    local parties = type(hasil) == "table" and hasil.parties
-    if type(parties) ~= "table" or next(parties) == nil then
-        pcall(function() Raid:InvokeServer("start", nil, nil) end)
-        task.wait(0.5)
-        Raid:InvokeServer("create", 3, "rb_golem")
-        return c.golemInterval
+    Raid:InvokeServer("back")
+    task.wait(0.3)
+    Raid:InvokeServer("create", c.golemTier or 3, "rb_golem")
+    task.wait(5)
+    Raid:InvokeServer("start", nil, nil)
+end
+
+local function golem(data, c)
+    if story.mode ~= "golem" then
+        story.mode = "golem"
+        story.gems = tonumber(data.gems) or 0
+        print("[STORY] Pindah ke RAID GOLEM")
+        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
+        buatGolem(data, c) -- raid pertama langsung dibuat
+        return 0.3
     end
-    for _, party in pairs(parties) do
-        if type(party) == "table" and party.id then
-            Raid:InvokeServer("join", party.id, nil)
-            local n = tonumber(party.n)
-            if party.n == nil or (n and n >= c.golemPlayers) then
-                Raid:InvokeServer("start", nil, nil)
-            end
-            break
-        end
-    end
-    return c.golemInterval
+    local gems = tonumber(data.gems) or 0
+    local naik = gems > story.gems
+    story.gems = gems
+    if naik then buatGolem(data, c) end
+    return 0.3
 end
 
 local function buatRaidGun(data, c)
@@ -351,7 +348,7 @@ ulang("story", function(c)
     -- Mode hanya naik (story -> raid gun -> golem), supaya tidak bolak-balik saat team diganti
     local power = bacaPower()
     if story.mode == "golem" or (power and power > (c.golemPower or 200000)) then
-        return golem(c)
+        return golem(data, c)
     end
     if story.mode == "raid" or (power and power > (c.raidPower or 40000)) then
         return raid(data, c)
