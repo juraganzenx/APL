@@ -1,13 +1,10 @@
-
 --==================================================
 -- AUTO STORY -> RAID GUN -> RAID GOLEM
--- AUTO TEAM: LIONESS ONLY
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
 
 local UI = require(RS.Client.UI)
-local Net = require(RS.Shared.Net)
 
 local Remotes = RS:WaitForChild("Remotes")
 
@@ -304,21 +301,6 @@ local function StartGolemMode()
     task.spawn(function()
 
         while GOLEM_MODE do
-
-            -- SET TEAM: LIONESS ONLY
-            local teamOK, teamErr = pcall(function()
-                Net.Event("SetTeam"):FireServer({
-                    [1] = "lioness"
-                })
-            end)
-
-            if teamOK then
-                print("[TEAM] Lioness selected in Slot 1")
-            else
-                warn("[GOLEM TEAM ERROR]", teamErr)
-            end
-
-            task.wait(1)
 
             -- GET RAID LIST
             local listOK, result = pcall(function()
