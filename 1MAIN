@@ -1,1270 +1,657 @@
-#!/usr/bin/env node
-// ROBLOX HUB - SCRIPT ADMIN (panel web + user + server, Termux, Node 18+)
-// Tidak menjalankan Roblox sendiri. Akun Roblox disimpan di sini lalu dibagi otomatis ke HP engine (6 slot per HP).
-
-const fs = require("fs");
-const path = require("path");
-const { execFileSync, spawn } = require("child_process");
-
-const BASE = path.join(process.env.HOME, ".roblox_dashboard");
-const CONFIG = path.join(BASE, "config.json");
-const PORT = Number(process.env.PORT) || 3000;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const print = console.log;
-
-// ---------- CONFIG ----------
-function load() {
-    try {
-        return JSON.parse(fs.readFileSync(CONFIG, "utf8"));
-    } catch (e) {
-        if (e.code !== "ENOENT") {
-            console.log("[!] config.json rusak: " + e.message);
-            process.exit(1);
-        }
-        return { users: [] };
-    }
-}
-
-function save(cfg) {
-    fs.mkdirSync(BASE, { recursive: true, mode: 0o700 });
-    // tulis ke file sementara dulu supaya config (berisi cookie) tidak rusak kalau proses mati di tengah
-    fs.writeFileSync(CONFIG + ".tmp", JSON.stringify(cfg, null, 2), { mode: 0o600 });
-    fs.renameSync(CONFIG + ".tmp", CONFIG);
-}
-
-// ---------- LOGIN & PERAN ----------
-// admin : setup server, webhook, fitur, kelola user, kontrol semua HP user
-// user  : login, kontrol HP dan akun Roblox miliknya sendiri
-const crypto = require("crypto");
-const SESSION_TTL = 7 * 24 * 3600 * 1000;
-const sessions = new Map();    // token -> { username, exp }
-const loginFails = new Map();  // "ip|user" -> { n, until }
-
-const hashPw = (pw, salt = crypto.randomBytes(16).toString("hex")) =>
-    ({ salt, hash: crypto.scryptSync(String(pw), salt, 64).toString("hex") });
-
-function cekPw(u, pw) {
-    const a = crypto.scryptSync(String(pw || ""), u.salt, 64);
-    const b = Buffer.from(u.hash, "hex");
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-const findUser = (cfg, name) =>
-    (cfg.users || []).find(u => u.username.toLowerCase() === String(name || "").toLowerCase());
-
-function cekNama(nama) {
-    if (!/^[A-Za-z0-9_.-]{3,20}$/.test(nama || "")) {
-        throw new Error("Username 3-20 karakter: huruf, angka, titik, strip, underscore.");
-    }
-}
-function cekPasswordBaru(pw) {
-    if (String(pw || "").length < 6) throw new Error("Password minimal 6 karakter.");
-    if (String(pw).length > 100) throw new Error("Password terlalu panjang.");
-}
-
-// Batas jumlah HP per user. Kosong = tanpa batas (null), 0 = tidak boleh ada HP.
-function cekBatasHp(v) {
-    if (v === undefined || v === null || String(v).trim() === "") return null;
-    const n = Number(v);
-    if (!Number.isInteger(n) || n < 0 || n > 1000) throw new Error("Batas HP harus angka bulat 0-1000, atau kosong untuk tanpa batas.");
-    return n;
-}
-
-function buatUser(username, password, role, maxHp) {
-    cekNama(username);
-    cekPasswordBaru(password);
-    if (role !== "admin" && role !== "user") throw new Error("Peran tidak valid.");
-    const batas = cekBatasHp(maxHp);
-    const cfg = load();
-    if (findUser(cfg, username)) throw new Error("Username sudah dipakai.");
-    const u = { username, ...hashPw(password), role, createdAt: Date.now() };
-    if (batas !== null) u.maxHp = batas;
-    (cfg.users ||= []).push(u);
-    save(cfg);
-}
-
-// Dipakai dari terminal: buat admin pertama atau reset password admin
-function setAdmin(username, password) {
-    cekNama(username);
-    cekPasswordBaru(password);
-    const cfg = load();
-    const u = findUser(cfg, username);
-    if (u) Object.assign(u, hashPw(password), { role: "admin" });
-    else (cfg.users ||= []).push({ username, ...hashPw(password), role: "admin", createdAt: Date.now() });
-    save(cfg);
-}
-
-function tutupSesi(username, kecuali) {
-    for (const [t, s] of sessions) {
-        if (s.username.toLowerCase() === username.toLowerCase() && t !== kecuali) sessions.delete(t);
-    }
-}
-
-function login(username, password, ip) {
-    const k = ip + "|" + String(username).toLowerCase();
-    const f = loginFails.get(k);
-    if (f && f.until > Date.now()) throw Object.assign(new Error("Terlalu banyak percobaan. Coba lagi beberapa menit lagi."), { status: 429 });
-    const u = findUser(load(), username);
-    // tetap hitung hash walau user tidak ada, supaya waktu respons sama
-    const ok = u ? cekPw(u, password) : (hashPw(password), false);
-    if (!ok) {
-        const n = (f?.n || 0) + 1;
-        loginFails.set(k, { n, until: n >= 5 ? Date.now() + 10 * 60 * 1000 : 0 });
-        throw Object.assign(new Error("Username atau password salah."), { status: 401 });
-    }
-    loginFails.delete(k);
-    const token = crypto.randomBytes(32).toString("hex");
-    sessions.set(token, { username: u.username, exp: Date.now() + SESSION_TTL });
-    return { token, user: { username: u.username, role: u.role } };
-}
-
-function tokenDari(req) {
-    return /(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.cookie || "")?.[1] || null;
-}
-
-// Peran selalu dibaca ulang dari config, jadi user yang dihapus langsung kehilangan akses
-function sesiDari(req) {
-    const token = tokenDari(req);
-    const s = token && sessions.get(token);
-    if (!s) return null;
-    if (s.exp < Date.now()) { sessions.delete(token); return null; }
-    const u = findUser(load(), s.username);
-    if (!u) { sessions.delete(token); return null; }
-    return { token, me: { username: u.username, role: u.role, maxHp: u.maxHp ?? null } };
-}
-
-function kelolaUser(nama, body, me, token) {
-    if (nama === "password") {
-        const cfg = load();
-        const u = findUser(cfg, me.username);
-        if (!u || !cekPw(u, body.old)) throw new Error("Password lama salah.");
-        cekPasswordBaru(body.password);
-        Object.assign(u, hashPw(body.password));
-        save(cfg);
-        tutupSesi(me.username, token);
-        return { message: "Password diganti." };
-    }
-    if (me.role !== "admin") throw new Error("Hanya admin yang bisa mengelola user.");
-    const cfg = load();
-    if (nama === "users") {
-        return {
-            users: (cfg.users || []).map(u => ({
-                username: u.username,
-                role: u.role,
-                maxHp: u.maxHp ?? null,
-                hp: Object.values(cfg.devices || {}).filter(d => d.owner === u.username).length
-            }))
-        };
-    }
-    if (nama === "user-add") {
-        buatUser(String(body.username || "").trim(), body.password, body.role === "admin" ? "admin" : "user", body.maxHp);
-        return { message: "User " + body.username + " dibuat." };
-    }
-    const target = findUser(cfg, body.username);
-    if (!target) throw new Error("User tidak ditemukan.");
-    if (nama === "user-password") {
-        cekPasswordBaru(body.password);
-        Object.assign(target, hashPw(body.password));
-        save(cfg);
-        tutupSesi(target.username);
-        return { message: "Password " + target.username + " diganti." };
-    }
-    if (nama === "user-limit") {
-        const batas = cekBatasHp(body.maxHp);
-        if (batas === null) delete target.maxHp; else target.maxHp = batas;
-        save(cfg);
-        return { message: "Batas HP " + target.username + ": " + (batas === null ? "tanpa batas." : batas + " HP.") };
-    }
-    if (nama === "user-remove") {
-        if (target.username === me.username) throw new Error("Tidak bisa menghapus akun sendiri.");
-        if (target.role === "admin" && cfg.users.filter(u => u.role === "admin").length <= 1) {
-            throw new Error("Harus tersisa minimal satu admin.");
-        }
-        cfg.users = cfg.users.filter(u => u !== target);
-        if (cfg.userSettings) delete cfg.userSettings[target.username];
-        for (const [id, d] of Object.entries(cfg.devices || {})) {
-            if (d.owner === target.username) { delete cfg.devices[id]; agents.delete(id); }
-        }
-        delete cfg.akun?.[target.username];
-        delete cfg.inv?.[target.username];
-        save(cfg);
-        tutupSesi(target.username);
-        return { message: "User " + target.username + " dihapus." };
-    }
-    throw new Error("Aksi tidak dikenal.");
-}
-
-function parseServerLink(text) {
-    try {
-        const url = new URL(text);
-        if (!/(^|\.)roblox\.com$/.test(url.hostname)) return null;
-        const safe = v => v && /^[\w-]+$/.test(v) ? v : null;
-
-        const share = safe(url.searchParams.get("code"));
-        if (share) return `https://www.roblox.com/share?code=${share}&type=Server`;
-
-        const linkCode = safe(url.searchParams.get("privateServerLinkCode"));
-        const place = url.pathname.match(/\/games\/(\d+)/)?.[1];
-        if (linkCode && place) return `roblox://placeId=${place}&linkCode=${linkCode}`;
-    } catch {}
-    return null;
-}
-
-let publicLink = "";
-
-// Jalankan ngrok melalui Debian Proot. Panel tetap berjalan di Termux;
-// ngrok di Debian meneruskan localhost:${PORT} melalui jaringan loopback yang sama.
-function tunnel() {
-    const child = spawn("proot-distro", [
-        "login", "debian", "--", "sh", "-c",
-        "exec $(command -v ngrok || echo /usr/local/bin/ngrok) http " + PORT
-    ], { stdio: ["ignore", "pipe", "pipe"] });
-
-    let announced = false;
-    let checking = false;
-    const announceTimer = setInterval(async () => {
-        if (announced || checking) return;
-        checking = true;
-        try {
-            // Ambil URL dari local ngrok agent API, bukan parsing teks log.
-            const response = await fetch("http://127.0.0.1:4040/api/tunnels", {
-                signal: AbortSignal.timeout(2500)
-            });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data = await response.json();
-            const tunnelInfo = (data.tunnels || []).find(item =>
-                typeof item.public_url === "string" && item.public_url.startsWith("https://")
-            );
-            if (tunnelInfo) {
-                const url = new URL(tunnelInfo.public_url);
-                publicLink = url.origin + "/";
-                announced = true;
-                print(`\nLink panel (ngrok): ${publicLink}`);
-                print("Bagikan link ini ke user: dipakai untuk login panel dan sebagai alamat di hub_user.js.\n");
-                clearInterval(announceTimer);
-            }
-        } catch {
-            // Agent API belum siap; coba lagi pada interval berikutnya.
-        } finally {
-            checking = false;
-        }
-    }, 1000);
-
-    const stopTimer = () => clearInterval(announceTimer);
-    process.once("exit", () => { stopTimer(); if (!child.killed) child.kill(); });
-    child.on("error", err => {
-        stopTimer();
-        console.log(`[WARN] Ngrok gagal dijalankan melalui Debian: ${err.message}`);
-        console.log("[INFO] Pastikan Debian terpasang dan /usr/local/bin/ngrok tersedia.");
-    });
-    child.on("exit", (code, signal) => {
-        stopTimer();
-        if (!announced) console.log(`[WARN] Proses ngrok berhenti (code=${code}, signal=${signal || "-"}).`);
-        else console.log("[WARN] Tunnel ngrok terhenti.");
-        publicLink = "";
-    });
-    child.stdout.on("data", data => {
-        const text = String(data).trim();
-        if (text) console.log(`[ngrok] ${text}`);
-    });
-    child.stderr.on("data", data => {
-        const text = String(data).trim();
-        if (text) console.log(`[ngrok] ${text}`);
-    });
-}
-
-// ---------- PENGATURAN PER USER (hanya berlaku untuk HP milik user itu) ----------
-const FITUR_DEFAULT = { notif: true, rejoin: true, press: true, antiAfk: false, shift: false, trim: true };
-
-// ---------- SCRIPT DI DALAM GAME (file 1MAIN) ----------
-// Daftar script dan setelan bawaannya. Panel membuat formnya dari daftar ini.
-const SCRIPTS = [
-    {"id": "story", "grup": "Farm", "judul": "Auto Raid", "ket": "Raid Gun atau Golem sesuai Team Power", "on": true, "fields": [{"k": "raidPower", "label": "Raid Gun tier 1 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 40000}, {"k": "gun2Power", "label": "Raid Gun tier 2 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 50000}, {"k": "gun3Power", "label": "Raid Gun tier 3 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 60000}, {"k": "golem1Power", "label": "Golem tier 1 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 70000}, {"k": "golem2Power", "label": "Golem tier 2 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 100000}, {"k": "golem3Power", "label": "Golem tier 3 jika Team Power di atas", "type": "number", "min": 0, "max": 1000000000000, "def": 200000}]},
-    {"id": "tutorial", "grup": "Farm", "judul": "Skip tutorial", "ket": "Sekali setiap masuk game", "on": true, "fields": []},
-    {"id": "summon", "grup": "Hero", "judul": "Auto summon", "ket": "Summon hero target sampai value tercapai", "on": true, "fields": [{"k": "heroes", "label": "Hero target (pisahkan koma)", "type": "text", "def": "flamemask, tempest"}, {"k": "target", "label": "Value target", "type": "number", "def": 5, "min": 1, "max": 99}, {"k": "minGems", "label": "Sisakan gems (berhenti di bawah)", "type": "number", "def": 12000, "min": 0, "max": 100000000}, {"k": "maxLevel", "label": "Berhenti di level (0 = tanpa batas)", "type": "number", "def": 0, "min": 0, "max": 999}, {"k": "normal", "label": "Lanjut summon normal setelah target tercapai", "type": "bool", "def": true}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 0.5, "min": 0.3, "max": 60}]},
-    {"id": "team", "grup": "Hero", "judul": "Auto pilih team", "ket": "Prioritas, lalu rarity dan ATK", "on": true, "fields": [{"k": "priority", "label": "Urutan prioritas (pisahkan koma)", "type": "text", "def": "lioness, tempest, flamemask, scientist, thunder, boar"}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 10, "min": 1, "max": 3600}]},
-    {"id": "lioness", "grup": "Hero", "judul": "Auto use Lioness", "ket": "Pakai Lioness dari Bag sampai value target", "on": true, "fields": [{"k": "target", "label": "Value target", "type": "number", "def": 1, "min": 1, "max": 99}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 30, "min": 1, "max": 3600}]},
-    {"id": "upgradehero", "grup": "Hero", "judul": "Upgrade hero +", "ket": "Pakai semua dupe", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 5, "min": 1, "max": 3600}]},
-    {"id": "awaken", "grup": "Hero", "judul": "Auto awaken", "ket": "Legendary ke atas, selain Secret", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 5, "min": 1, "max": 3600}]},
-    {"id": "bestgear", "grup": "Gear", "judul": "Pasang gear terbaik", "ket": "ATK tertinggi untuk team aktif", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 10, "min": 1, "max": 3600}]},
-    {"id": "upgradegear", "grup": "Gear", "judul": "Upgrade gear", "ket": "Gear milik team aktif", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 5, "min": 1, "max": 3600}]},
-    {"id": "sellgear", "grup": "Gear", "judul": "Auto sell gear", "ket": "Salvage tidak bisa dibatalkan", "on": true, "fields": [{"k": "jualSampai", "label": "Jual semua sampai rarity (0-3)", "type": "number", "def": 3, "min": 0, "max": 3}, {"k": "simpanLegend", "label": "Simpan rarity 4 per nama", "type": "number", "def": 10, "min": 0, "max": 1000}, {"k": "batch", "label": "Jual per berapa item", "type": "number", "def": 30, "min": 1, "max": 100}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 10, "min": 1, "max": 3600}]},
-    {"id": "quest", "grup": "Reward", "judul": "Claim quest", "ket": "Claim semua", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 5, "min": 1, "max": 3600}]},
-    {"id": "code", "grup": "Reward", "judul": "Claim code", "ket": "Redeem daftar kode berulang", "on": true, "fields": [{"k": "codes", "label": "Kode (pisahkan koma atau baris)", "type": "area", "def": "310KCCU, 200KCCU, 150KCCU, 100KCCU, 50KCCU, 40KCCU, 60KCCU, CONTRACTQUEEN"}, {"k": "jeda", "label": "Jeda antar kode (detik)", "type": "number", "def": 5, "min": 1, "max": 600}, {"k": "interval", "label": "Ulangi daftar tiap (detik)", "type": "number", "def": 600, "min": 10, "max": 86400}]},
-    {"id": "trade", "grup": "Trade", "judul": "Auto trade barang", "ket": "Kirim item Bag ke akun tujuan", "on": false, "fields": [{"k": "target", "label": "Username tujuan", "type": "text", "def": "ottoko_store"}, {"k": "tradeId", "label": "User ID tujuan", "type": "text", "def": "10020183324"}, {"k": "itemType", "label": "Tipe item", "type": "text", "def": "egg"}, {"k": "items", "label": "Item (pisahkan koma)", "type": "text", "def": "sc_lioness, sc_herox, sc_moonfang, sc_soulking"}, {"k": "ask", "label": "Kirim request", "type": "bool", "def": true}, {"k": "yes", "label": "Auto terima", "type": "bool", "def": true}, {"k": "add", "label": "Masukkan item", "type": "bool", "def": true}, {"k": "ready", "label": "Auto ready", "type": "bool", "def": true}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 7, "min": 1, "max": 3600}]},
-    {"id": "low", "grup": "Sistem", "judul": "Setting grafik low", "ket": "Setelan game ringan", "on": true, "fields": [{"k": "sbAuto", "label": "Auto SB", "type": "bool", "def": true}, {"k": "cutin", "label": "Cut-in", "type": "bool", "def": false}, {"k": "flash", "label": "Flash", "type": "bool", "def": false}, {"k": "fx", "label": "Level FX", "type": "number", "def": 1, "min": 0, "max": 3}, {"k": "nums", "label": "Damage number", "type": "bool", "def": false}, {"k": "speed", "label": "Game speed", "type": "number", "def": 3, "min": 1, "max": 3}, {"k": "raidAuto", "label": "Raid auto", "type": "bool", "def": true}]},
-    {"id": "antiafk", "grup": "Sistem", "judul": "Anti AFK", "ket": "Dari dalam game", "on": true, "fields": [{"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 120, "min": 30, "max": 1000}]},
-    {"id": "inventory", "grup": "Sistem", "judul": "Kirim inventory", "ket": "Data untuk tab Inventory", "on": true, "fields": [{"k": "items", "label": "Item yang dihitung (pisahkan koma)", "type": "text", "def": "sc_lioness, sc_herox, sc_moonfang, sc_soulking"}, {"k": "interval", "label": "Jeda (detik)", "type": "number", "def": 30, "min": 10, "max": 600}]}
-];
-
-function setelanScript(simpan = {}) {
-    return Object.fromEntries(SCRIPTS.map(sc => {
-        const u = simpan[sc.id] || {};
-        return [sc.id, { on: u.on ?? sc.on, ...Object.fromEntries(sc.fields.map(f => [f.k, u[f.k] ?? f.def])) }];
-    }));
-}
-
-function setScript(username, { id, on, values }) {
-    const sc = SCRIPTS.find(x => x.id === id);
-    if (!sc) throw new Error("Script tidak dikenal.");
-    const baru = {};
-    if (on !== undefined) baru.on = !!on;
-    for (const f of sc.fields) {
-        const v = values?.[f.k];
-        if (v === undefined) continue;
-        if (f.type === "bool") baru[f.k] = !!v;
-        else if (f.type === "number") {
-            const n = Number(v);
-            if (String(v).trim() === "" || !Number.isFinite(n) || n < f.min || n > f.max) throw new Error(`${f.label}: isi angka ${f.min}-${f.max}.`);
-            baru[f.k] = n;
-        } else baru[f.k] = String(v).slice(0, 1000);
-    }
-    ubahSettings(username, s => { s.script = { ...s.script, [id]: { ...s.script?.[id], ...baru } }; });
-    return sc.judul + (on === undefined ? ": setelan disimpan." : on ? " dinyalakan." : " dimatikan.");
-}
-
-function settingsHub(username) {
-    const s = (load().userSettings || {})[username] || {};
-    return { v: s.v || 1, fps: s.fps || null, res: s.res || null, server: s.server || null, shift: normShift(s.shift), script: setelanScript(s.script), features: { ...FITUR_DEFAULT, ...(s.features || {}) } };
-}
-
-function ubahSettings(username, fn) {
-    const cfg = load();
-    const s = (cfg.userSettings ||= {})[username] ||= { v: 1, server: null, features: {} };
-    fn(s);
-    s.v = Math.max(Date.now(), (s.v || 1) + 1); // HP user menerapkan ulang jika versinya berbeda
-    save(cfg);
-}
-
-// Pengaturan lama yang masih global dipindah ke akun admin, lalu dihapus dari level global.
-function migrasiPengaturan() {
-    const cfg = load();
-    if (!cfg.settings && !cfg.webhook) return;
-    const all = cfg.userSettings ||= {};
-    for (const u of cfg.users || []) {
-        if (u.role !== "admin" || all[u.username]) continue;
-        all[u.username] = {
-            v: cfg.settings?.v || 1,
-            server: cfg.settings?.server || null,
-            features: { ...(cfg.settings?.features || {}) },
-            webhook: cfg.webhook || ""
-        };
-    }
-    delete cfg.settings;
-    delete cfg.webhook;
-    save(cfg);
-}
-
-function setServer(username, { value }) {
-    let text = String(value || "").trim();
-    if (/^(www\.)?roblox\.com\//i.test(text)) text = "https://" + text;
-    let type = "private";
-    let link = parseServerLink(text);
-    if (!link) {
-        const id = text.match(/^(\d+)$/)?.[1]
-            || text.match(/^https:\/\/(?:www\.|web\.)?roblox\.com\/(?:[a-z-]+\/)?games\/(\d+)/i)?.[1];
-        if (!id) throw new Error("Isi Place ID, link game, atau link private server.");
-        type = "public";
-        link = `https://www.roblox.com/games/start?placeId=${id}`;
-    }
-    ubahSettings(username, s => { s.server = { type, link }; });
-    return `Server ${type} disimpan dan dikirim ke HP milikmu.`;
-}
-
-function setFitur(username, { name, value }) {
-    if (!(name in FITUR_DEFAULT)) throw new Error("Fitur tidak dikenal.");
-    ubahSettings(username, s => { s.features = { ...s.features, [name]: !!value }; });
-    return `Fitur ${name} ${value ? "aktif" : "dimatikan"}.`;
-}
-
-// FPS cap dan resolusi. Kolom kosong = nilai bawaan. Batasnya sama dengan di hub_user.js.
-function setGrafik(username, body) {
-    const angka = (v, bawaan, min, max, nama) => {
-        if (v === undefined || v === null || String(v).trim() === "") return bawaan;
-        const n = Number(v);
-        if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${nama} harus angka bulat ${min}-${max}.`);
-        return n;
-    };
-    const fps = angka(body.fps, 30, 5, 240, "FPS cap");
-    const res = angka(body.res, 360, 200, 1080, "Resolusi");
-    ubahSettings(username, s => { s.fps = fps; s.res = res; });
-    return `FPS cap ${fps} dan resolusi ${res} dikirim ke HP milikmu. Berlaku setelah Stop lalu Mulai.`;
-}
-
-// Shift: 1-8 kelompok akun, masing-masing punya jam mulai-selesai (mengikuti jam HP). Disimpan per user.
-// Antar shift tidak boleh bertabrakan dan harus ada jeda, supaya akun lama sempat di-force close
-// sebelum akun shift berikutnya dibuka. JEDA_MIN_MENIT = jarak minimal jam selesai ke jam mulai berikutnya.
-const MAKS_SHIFT = 8;
-const JEDA_MIN_MENIT = 1;
-
-// Data lama berbentuk {s1, s2}; data baru berupa daftar shift.
-const normShift = x => Array.isArray(x) ? x : (x && typeof x === "object" ? [x.s1, x.s2].filter(Boolean) : []);
-
-function cekJam(v, nama) {
-    if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(String(v || ""))) {
-        throw new Error(nama + ": isi jam mulai dan selesai (format HH:MM, contoh 08:00).");
-    }
-    return String(v);
-}
-
-function cekShift(x, nama) {
-    x = x && typeof x === "object" ? x : {};
-    const akun = [...new Set((Array.isArray(x.accounts) ? x.accounts : []).map(Number)
-        .filter(n => Number.isSafeInteger(n) && n > 0))].slice(0, 200);
-    if (!x.start && !x.end && !akun.length) return null; // shift dikosongkan
-    const start = cekJam(x.start, nama), end = cekJam(x.end, nama);
-    if (start === end) throw new Error(nama + ": jam mulai dan selesai tidak boleh sama.");
-    if (!akun.length) throw new Error(nama + ": pilih minimal satu akun.");
-    return { start, end, accounts: akun };
-}
-
-// Semua shift dianggap berputar dalam 24 jam. Setelah diurutkan, jam mulai shift berikutnya
-// harus lebih besar dari jam selesai shift sebelumnya + jeda (termasuk dari shift terakhir ke yang pertama).
-function cekJeda(daftar) {
-    if (daftar.length < 2) return;
-    const mnt = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
-    const iv = daftar.map(x => {
-        const m = mnt(x.start);
-        return { x, m, len: (mnt(x.end) - m + 1440) % 1440 };
-    }).sort((a, b) => a.m - b.m);
-    for (let i = 0; i < iv.length; i++) {
-        const a = iv[i], b = iv[(i + 1) % iv.length];
-        const mulaiB = i + 1 < iv.length ? b.m : b.m + 1440;
-        if (mulaiB < a.m + a.len + JEDA_MIN_MENIT) {
-            throw new Error(`Shift ${a.x.no} (${a.x.start}-${a.x.end}) dan Shift ${b.x.no} (${b.x.start}-${b.x.end}) bertabrakan atau terlalu rapat. ` +
-                `Beri jeda minimal ${JEDA_MIN_MENIT} menit: jam mulai shift berikutnya tidak boleh sama dengan jam selesai.`);
-        }
-    }
-}
-
-function setShift(username, body) {
-    const masuk = Array.isArray(body.shifts) ? body.shifts : [];
-    if (masuk.length > MAKS_SHIFT) throw new Error("Maksimal " + MAKS_SHIFT + " shift.");
-    const daftar = masuk.map((x, i) => {
-        const c = cekShift(x, "Shift " + (i + 1));
-        return c && { ...c, no: i + 1 };
-    }).filter(Boolean);
-    cekJeda(daftar);
-    const simpan = daftar.map(({ no, ...x }) => x);
-    ubahSettings(username, s => { s.shift = simpan; });
-    const off = settingsHub(username).features.shift ? "" : " (toggle Shift akun masih mati)";
-    return (simpan.length ? simpan.length + " shift disimpan" : "Semua shift dihapus") + " dan dikirim ke HP milikmu." + off;
-}
-
-// ---------- NOTIF DISCORD ----------
-// Webhook disimpan per user. HP user mengirim kejadian lewat admin ke webhook pemiliknya.
-async function kirimNotif(username, text, force = false) {
-    const url = (load().userSettings || {})[username]?.webhook;
-    if (!url) return false;
-    if (!force && !settingsHub(username).features.notif) return false;
-    try {
-        const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: text }),
-            signal: AbortSignal.timeout(10000)
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return true;
-    } catch (e) {
-        console.log("[WARN] Notif gagal: " + e.message);
-        return false;
-    }
-}
-
-async function setWebhook(username, value) {
-    const url = String(value || "").trim();
-    if (url && !/^https:\/\/(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url)) {
-        throw new Error("Itu bukan link webhook Discord.");
-    }
-    const cfg = load();
-    const s = (cfg.userSettings ||= {})[username] ||= { v: 1, server: null, features: {} };
-    s.webhook = url;
-    save(cfg);
-    if (!url) return "Webhook dihapus.";
-    const off = settingsHub(username).features.notif ? "" : " (toggle Notifikasi masih mati)";
-    return ((await kirimNotif(username, "✅ Notif Roblox Hub aktif.", true)) ? "Webhook tersimpan, cek Discord." : "Disimpan, tapi tes gagal.") + off;
-}
-
-async function aksiHub(nama, body, username) {
-    if (nama === "server") return setServer(username, body);
-    if (nama === "webhook") return await setWebhook(username, body.value);
-    if (nama === "fitur") return setFitur(username, body);
-    if (nama === "shift") return setShift(username, body);
-    if (nama === "grafik") return setGrafik(username, body);
-    if (nama === "script") return setScript(username, body);
-    throw new Error("Aksi tidak dikenal.");
-}
-
-// ---------- AKUN & HP ENGINE ----------
-// HP hanya mesin. Akun milik user disimpan di sini dan dibagi ke HP milik user itu:
-// HP pertama diisi sampai 6, sisanya ke HP berikutnya. Akun yang sudah dapat slot tidak dipindah-pindah.
-const SLOT = 6;
-const agents = new Map();   // id HP -> { state, seen, rejoin: [] } (status langsung, di memori)
-const invDilihat = new Map(); // userId -> waktu laporan inventory terakhir
-const online = id => { const a = agents.get(id); return !!a && Date.now() - a.seen < 15000; };
-
-const hpMilik = (cfg, owner) => Object.entries(cfg.devices || {})
-    .filter(([, d]) => d.owner === owner)
-    .sort((a, b) => a[1].createdAt - b[1].createdAt);
-
-function bagiAkun(cfg, owner) {
-    const list = cfg.akun?.[owner] || [];
-    for (const a of list) if (a.device && !cfg.devices?.[a.device]) { delete a.device; delete a.slot; }
-    for (const a of list) {
-        if (a.device) continue;
-        for (const [id] of hpMilik(cfg, owner)) {
-            if (!online(id)) continue;
-            const terpakai = new Set(list.filter(x => x.device === id).map(x => x.slot));
-            const slot = [...Array(SLOT).keys()].find(i => !terpakai.has(i));
-            if (slot !== undefined) { a.device = id; a.slot = slot; break; }
-        }
-    }
-}
-
-const semuaAkun = cfg => Object.values(cfg.akun || {}).flat();
-const setelanUser = (cfg, owner) => (cfg.userSettings ||= {})[owner] ||= { v: 1, server: null, features: {} };
-
-const bulat = v => Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0;
-
-function simpanInventory(cfg, owner, inv) {
-    const punya = new Set((cfg.akun?.[owner] || []).map(a => String(a.userId)));
-    for (const [uid, d] of Object.entries(inv || {})) {
-        if (!punya.has(uid) || !d) continue;
-        const items = Object.fromEntries(Object.entries(d.items || {})
-            .filter(([k]) => /^[\w-]{1,40}$/.test(k)).slice(0, 50).map(([k, v]) => [k, bulat(v)]));
-        const baru = { gems: bulat(d.gems), level: bulat(d.level), items };
-        const lama = ((cfg.inv ||= {})[owner] ||= {})[uid];
-        invDilihat.set(uid, Date.now());
-        if (lama && JSON.stringify({ gems: lama.gems, level: lama.level, items: lama.items }) === JSON.stringify(baru)) continue;
-        cfg.inv[owner][uid] = { ...baru, at: Date.now() };
-    }
-}
-
-function lapor(me, { id, name, state, events, inv, impor, av, v }) {
-    if (!/^\w+$/.test(id || "")) throw new Error("ID tidak valid.");
-    const owner = me.username;
-    const cfg = load();
-    const sebelum = JSON.stringify(cfg);
-    let d = (cfg.devices ||= {})[id];
-    if (d && d.owner !== owner) throw new Error("ID perangkat ini dipakai user lain.");
-    if (me.maxHp != null) {
-        const milik = hpMilik(cfg, owner).map(([k]) => k);
-        const urutan = d ? milik.indexOf(id) : milik.length;
-        if (urutan >= me.maxHp) {
-            throw Object.assign(new Error("Batas HP tercapai (" + me.maxHp + " HP). Hapus HP yang tidak dipakai di panel, atau minta admin menaikkan batas."), { status: 403 });
-        }
-    }
-    if (!d) d = cfg.devices[id] = { owner, createdAt: Date.now(), jalan: cfg.userSettings?.[owner]?.run !== false };
-    d.name = String(name || "HP").slice(0, 30);
-    let live = agents.get(id);
-    if (!live) agents.set(id, live = { rejoin: [] });
-    Object.assign(live, { state, seen: Date.now() });
-
-    // Pindahan dari versi lama: akun yang tadinya tersimpan di HP diambil alih panel.
-    for (const x of (Array.isArray(impor) ? impor : []).slice(0, 20)) {
-        if (!x?.cookie || !Number.isSafeInteger(x.userId) || semuaAkun(cfg).some(a => a.userId === x.userId)) continue;
-        const list = (cfg.akun ||= {})[owner] ||= [];
-        const acc = { userId: x.userId, username: String(x.username), cookie: String(x.cookie) };
-        if (x.slot >= 0 && x.slot < SLOT && !list.some(a => a.device === id && a.slot === x.slot)) {
-            Object.assign(acc, { device: id, slot: x.slot });
-        }
-        list.push(acc);
-    }
-
-    bagiAkun(cfg, owner);
-    simpanInventory(cfg, owner, inv);
-    if (JSON.stringify(cfg) !== sebelum) save(cfg);
-
-    for (const e of (events || []).slice(0, 20)) {
-        kirimNotif(owner, `[${d.name} | ${owner}] ${String(e.text || "").slice(0, 300)}`);
-    }
-    const akun = (cfg.akun?.[owner] || []).filter(a => a.device === id)
-        .map(({ userId, username, cookie, slot }) => ({ userId, username, cookie, slot }));
-    const akunV = crypto.createHash("sha1").update(JSON.stringify(akun)).digest("hex");
-    const st = settingsHub(owner);
-    return {
-        jalan: d.jalan !== false,
-        rejoin: live.rejoin.splice(0),
-        akunV,
-        akun: av !== akunV ? akun : undefined,
-        settings: v !== st.v ? st : undefined
-    };
-}
-
-async function tambahAkun(owner, text) {
-    const lines = String(text || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    if (!lines.length) throw new Error("Paste data akun dulu.");
-    const parsed = lines.map((line, i) => {
-        const first = line.indexOf(":");
-        const second = line.indexOf(":", first + 1);
-        if (first < 1 || second < 0 || second === line.length - 1) {
-            throw new Error(`Format baris ${i + 1} salah. Gunakan username:password:cookie`);
-        }
-        const username = line.slice(0, first).trim();
-        const cookie = line.slice(second + 1).trim().replace(/^\.ROBLOSECURITY=/, "").replace(/^["']|["';]+$/g, "");
-        if (!username || !cookie) throw new Error(`Data baris ${i + 1} tidak lengkap.`);
-        return { username, cookie };
-    });
-
-    // Verifikasi seluruh cookie sebelum menyimpan
-    const hasil = [];
-    for (const [i, item] of parsed.entries()) {
-        try {
-            const res = await fetch("https://users.roblox.com/v1/users/authenticated", {
-                headers: { Cookie: ".ROBLOSECURITY=" + item.cookie }, signal: AbortSignal.timeout(10000)
-            });
-            if (!res.ok) throw new Error("HTTP " + res.status);
-            const u = await res.json();
-            hasil.push({ userId: u.id, username: u.name, cookie: item.cookie });
-        } catch {
-            throw new Error(`Cookie baris ${i + 1} (${item.username}) gagal diverifikasi.`);
-        }
-    }
-
-    const cfg = load();
-    const list = (cfg.akun ||= {})[owner] ||= [];
-    for (const baru of hasil) {
-        const pemilik = Object.keys(cfg.akun).find(k => cfg.akun[k].some(a => a.userId === baru.userId));
-        if (pemilik && pemilik !== owner) throw new Error(baru.username + " sudah dipakai user lain.");
-        const lama = list.find(a => a.userId === baru.userId);
-        if (lama) Object.assign(lama, baru); else list.push(baru);
-    }
-    bagiAkun(cfg, owner);
-    save(cfg);
-    const antre = list.filter(a => !a.device).length;
-    return `${hasil.length} akun disimpan.` + (antre ? ` ${antre} akun menunggu slot (sambungkan HP tambahan).` : "");
-}
-
-function aksiAkun(nama, body, owner) {
-    const cfg = load();
-    if (nama === "run") {
-        const jalan = !!body.jalan;
-        if (body.device) {
-            const d = cfg.devices?.[body.device];
-            if (!d || d.owner !== owner) throw new Error("HP tidak ditemukan.");
-            d.jalan = jalan;
-        } else {
-            setelanUser(cfg, owner).run = jalan;
-            for (const [, d] of hpMilik(cfg, owner)) d.jalan = jalan;
-        }
-        save(cfg);
-        return jalan ? "Perintah mulai dikirim." : "Perintah stop dikirim.";
-    }
-    if (nama === "device-remove") {
-        const d = cfg.devices?.[body.id];
-        if (!d || d.owner !== owner) throw new Error("HP tidak ditemukan.");
-        // HP yang masih online tidak boleh dihapus, supaya satu akun tidak jalan di dua HP
-        if (online(body.id)) throw new Error("Matikan dulu hub_user.js di HP itu (tunggu sampai offline).");
-        delete cfg.devices[body.id];
-        agents.delete(body.id);
-        bagiAkun(cfg, owner);
-        save(cfg);
-        return "HP dihapus, akunnya dipindah ke slot kosong.";
-    }
-    const list = cfg.akun?.[owner] || [];
-    const acc = list.find(a => String(a.userId) === String(body.id));
-    if (!acc) throw new Error("Akun tidak ditemukan.");
-    if (nama === "rejoin") {
-        if (!online(acc.device)) throw new Error("HP akun ini sedang offline.");
-        agents.get(acc.device).rejoin.push(acc.userId);
-        return "Rejoin " + acc.username + " dikirim.";
-    }
-    cfg.akun[owner] = list.filter(a => a !== acc);
-    delete cfg.inv?.[owner]?.[acc.userId];
-    bagiAkun(cfg, owner);
-    save(cfg);
-    return acc.username + " dihapus.";
-}
-
-function dataPanel(owner) {
-    const cfg = load();
-    const devices = hpMilik(cfg, owner).map(([id, d]) => {
-        const s = agents.get(id)?.state || {};
-        return { id, name: d.name, online: online(id), jalan: d.jalan !== false, running: !!s.running, cpu: s.cpu, ram: s.ram, logs: s.logs || [] };
-    });
-    const accounts = (cfg.akun?.[owner] || []).map(a => {
-        const hp = devices.find(d => d.id === a.device);
-        const s = hp?.online ? agents.get(a.device).state?.accounts?.find(x => x.id === a.userId) : null;
-        const inv = cfg.inv?.[owner]?.[a.userId];
-        return {
-            id: a.userId, name: a.username, device: a.device || null, slot: a.slot ?? null,
-            status: !hp ? "Menunggu slot" : !hp.online ? "HP offline" : s?.status || "Menunggu",
-            ramMb: s?.ramMb ?? null, rejoins: s?.rejoins || 0,
-            inv: inv ? { ...inv, at: invDilihat.get(String(a.userId)) || inv.at } : null
-        };
-    });
-    const st = settingsHub(owner);
-    return {
-        owner, devices, accounts,
-        settings: { server: st.server?.type || "belum diisi", features: st.features, shift: st.shift, script: st.script, fps: st.fps, res: st.res, webhook: !!cfg.userSettings?.[owner]?.webhook }
-    };
-}
-
-// ---------- CEK & PASANG DEPENDENSI ----------
-const ada = cmd => {
-    try { execFileSync("sh", ["-c", "command -v " + cmd], { stdio: "pipe" }); return true; }
-    catch { return false; }
-};
-
-function cekDependensi() {
-    if (Number(process.versions.node.split(".")[0]) < 18) {
-        print("[!] Node 18+ diperlukan. Jalankan: pkg install nodejs");
-        process.exit(1);
-    }
-    if (process.env.NO_TUNNEL === "1" || process.env.SKIP_DEPS === "1") return;
-
-    const env = { ...process.env, DEBIAN_FRONTEND: "noninteractive" };
-    if (!ada("proot-distro")) {
-        print("[*] Memasang proot-distro...");
-        try { execFileSync("pkg", ["install", "-y", "proot-distro"], { stdio: "inherit", env }); }
-        catch { print("[!] Gagal memasang proot-distro. Jalankan manual: pkg install proot-distro"); return; }
-    }
-    const debian = (...cmd) => execFileSync("proot-distro", ["login", "debian", "--", ...cmd], { stdio: "pipe" });
-    try { debian("true"); }
-    catch {
-        print("[*] Memasang Debian (proot-distro). Ini bisa memakan waktu beberapa menit...");
-        try { execFileSync("proot-distro", ["install", "debian"], { stdio: "inherit" }); }
-        catch { print("[!] Gagal memasang Debian. Jalankan manual: proot-distro install debian"); return; }
-    }
-    try { debian("sh", "-c", "command -v ngrok || test -x /usr/local/bin/ngrok"); }
-    catch {
-        print("[!] ngrok belum ada di Debian. Pasang sekali, lalu jalankan ulang:");
-        print("    proot-distro login debian");
-        print("    (pasang ngrok dari ngrok.com/download, lalu: ngrok config add-authtoken TOKEN_KAMU)");
-        print("    Panel tetap jalan di http://localhost:" + PORT + "/ tapi belum bisa diakses dari luar.");
-    }
-}
-
-// ---------- MULAI ----------
-// Admin pertama dibuat otomatis dengan password acak yang tampil di console.
-//   node hub_admin.js              -> jalankan panel dan tampilkan link
-//   node hub_admin.js reset [nama] -> buat password admin baru lalu keluar
-function siapkanAdmin(paksa, namaDipilih) {
-    const admins = (load().users || []).filter(u => u.role === "admin");
-    if (admins.length && !paksa) return;
-    const nama = namaDipilih || admins[0]?.username || "admin";
-    const pw = crypto.randomBytes(6).toString("base64url");
-    setAdmin(nama, pw);
-    print("\n=====================================");
-    print(paksa ? " PASSWORD ADMIN BARU" : " AKUN ADMIN DIBUAT");
-    print(" Username : " + nama);
-    print(" Password : " + pw);
-    print(" Ganti lewat panel (Ganti password) setelah login.");
-    print("=====================================\n");
-}
-
-function mulai() {
-    if (process.argv[2] === "reset") { siapkanAdmin(true, process.argv[3]); process.exit(0); }
-    cekDependensi();
-    siapkanAdmin(false);
-    migrasiPengaturan();
-    utama();
-}
-// ---------- HALAMAN ----------
-const PAGE = `<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Roblox Hub</title>
-<style>
-:root{color-scheme:light dark;--bg:#f3f5fb;--card:#fff;--text:#141b30;--dim:#69728d;--line:#e3e7f2;--accent:#5b5bf6;--accent2:#8b5cf6;--soft:#eeeefe;--ok:#0f9f6e;--warn:#b87400;--bad:#d63b55;--shadow:0 1px 2px #1420500d,0 8px 24px #1420500a}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0f1c;--card:#131a2e;--text:#e9ecf8;--dim:#929dbf;--line:#232c47;--accent:#7d7dff;--accent2:#a97bff;--soft:#1d2242;--ok:#3ddc9a;--warn:#ffc04d;--bad:#ff7187;--shadow:none}}
-*{box-sizing:border-box}
-body{font:14px/1.55 Inter,system-ui,sans-serif;background:var(--bg);color:var(--text);margin:0}
-h1{font-size:18px;margin:0;letter-spacing:-.02em}h2{font-size:16px;margin:0 0 6px;letter-spacing:-.01em}
-input,textarea,button,select{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);padding:9px 13px}
-input,textarea,select{width:100%;background:var(--bg);margin:5px 0}
-button{background:var(--card);cursor:pointer;font-weight:600;transition:.15s}button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.primary,.chips button.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent;color:#fff}
-.danger{color:var(--bad)}.hidden{display:none!important}
-small,.dim{color:var(--dim)}
-#app{display:flex;min-height:100vh}
-#side{width:208px;flex:none;border-right:1px solid var(--line);background:var(--card);padding:18px 12px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}
-#side h1{padding:0 8px 14px}
-#side button{width:100%;text-align:left;border-color:transparent;background:none;color:var(--dim)}
-#side button:hover{background:var(--soft)}#side button.on{background:var(--soft);color:var(--accent)}
-#side .bawah{margin-top:auto;display:flex;flex-direction:column;gap:4px}
-main{flex:1;min-width:0;padding:22px 22px 90px;max-width:1040px}
-@media(max-width:600px){#side{width:88px;padding:12px 6px}#side h1{font-size:14px;padding:0 0 10px;text-align:center}#side button{padding:9px 4px;font-size:12px;text-align:center}main{padding:12px 10px 90px}}
-section,details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px;box-shadow:var(--shadow)}
-summary{cursor:pointer;font-weight:600}
-.bar{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.acc{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line)}
-.acc>div{flex:1;min-width:130px}
-#devs{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-top:12px}
-.hp{border:1px solid var(--line);border-radius:14px;padding:12px}
-.screen{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:10px 0}
-.screen i{font-style:normal;font-size:11px;line-height:1.3;height:36px;overflow:hidden;border-radius:8px;background:var(--bg);border:2px solid var(--line);padding:2px 4px}
-.ok{--c:var(--ok)}.warn{--c:var(--warn)}.bad{--c:var(--bad)}
-.screen i.ok,.screen i.warn,.screen i.bad{border-color:var(--c)}
-.badge{color:var(--c,var(--dim));border:1px solid;border-radius:99px;padding:1px 10px;font-size:12px}
-.tg{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid var(--line);cursor:pointer}
-input[type=checkbox]{appearance:none;-webkit-appearance:none;width:42px;height:24px;flex:none;margin:0;padding:0;border-radius:99px;background:var(--line);border:0;position:relative;cursor:pointer;transition:.2s}
-input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:.2s}
-input[type=checkbox]:checked{background:var(--accent)}input[type=checkbox]:checked::after{left:21px}
-.chips{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.chips button{border-radius:99px;padding:6px 14px}
-#scripts{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;align-items:start}
-.sc{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:var(--shadow)}
-.sc.on{border-color:var(--accent)}
-.sc .bar{flex-wrap:nowrap;align-items:flex-start}.sc b{font-size:15px}
-.sc details{border:0;box-shadow:none;padding:0;margin:12px 0 0;background:none}.sc summary{color:var(--accent);font-size:13px}
-.sc label{display:block;margin-top:8px;font-size:13px}.sc label.tg{display:flex}
-.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px;margin-bottom:14px}
-.stats section{margin:0}.stats b{display:block;font-size:24px;letter-spacing:-.02em}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}
-th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-th{color:var(--dim);font-weight:600;font-size:12px}
-th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:12px;color:var(--dim)}
-.center{max-width:380px;margin:12vh auto 0}.center form>*{width:100%}
-#msg{position:fixed;left:16px;right:16px;bottom:16px;max-width:600px;margin:auto;padding:12px 16px;border-radius:12px;background:var(--text);color:var(--bg);box-shadow:0 8px 30px #0004}
-#msg:empty{display:none}
-</style>
-
-<div id="login" class="hidden"><section class="center">
-<h1>Roblox Hub</h1><p class="dim">Masuk untuk melanjutkan.</p>
-<form onsubmit="return masuk(event)">
-<input id="lu" placeholder="Username" autocomplete="username" required>
-<input id="lp" type="password" placeholder="Password" autocomplete="current-password" required>
-<button class="primary" id="lb">Masuk</button>
-</form></section></div>
-
-<div id="app" class="hidden">
-<nav id="side">
-<h1>Roblox Hub</h1>
-<button data-t="setting" onclick="tab('setting')">Setting</button>
-<button data-t="script" onclick="tab('script')">Script</button>
-<button data-t="inventory" onclick="tab('inventory')">Inventory</button>
-<div class="bawah"><small id="who"></small><button onclick="gantiPw()">Password</button><button onclick="keluar()">Keluar</button></div>
-</nav>
-<main>
-<div id="pilih" class="hidden"><label>Lihat akun, HP, dan inventory milik<select id="owner" onchange="gantiOwner()"></select></label></div>
-
-<div data-tab="setting">
-<section><div class="bar"><h2>HP engine</h2><div><button class="primary" onclick="send('run',{jalan:true})">Mulai semua</button> <button onclick="send('run',{jalan:false})">Stop semua</button></div></div>
-<div id="devs"></div></section>
-<section><h2 id="judulAkun">Akun Roblox</h2>
-<p class="dim">Akun dibagi otomatis: tiap HP maksimal 6, sisanya ke HP berikutnya.</p>
-<textarea id="cookies" rows="4" placeholder="username1:password1:cookie1&#10;username2:password2:cookie2" style="-webkit-text-security:disc"></textarea>
-<button class="primary" onclick="tambahAkun()">Tambah akun</button>
-<div id="list"></div></section>
-<p class="dim">Pengaturan di bawah ini hanya untuk akun milikmu sendiri.</p>
-<details><summary>Server</summary><p class="dim" id="srv"></p>
-<input id="value" placeholder="Place ID, link game, atau link private server"><button onclick="send('server',{value:$('value').value})">Simpan server</button></details>
-<details><summary>Fitur</summary><div id="fitur"></div></details>
-<details><summary>Grafik</summary><p class="dim">Berlaku setelah Stop lalu Mulai.</p>
-<label>FPS cap (5-240)<input id="fps" type="number" min="5" max="240" placeholder="bawaan 30" oninput="grafikDirty=true"></label>
-<label>Resolusi, sisi pendek layar (200-1080)<input id="res" type="number" min="200" max="1080" placeholder="bawaan 360" oninput="grafikDirty=true"></label>
-<button class="primary" onclick="simpanGrafik()">Simpan grafik</button></details>
-<details><summary>Shift akun</summary>
-<p class="dim">Nyalakan toggle Shift akun di Fitur. Maksimal 8 shift, jeda antar shift minimal 1 menit. Akun yang tidak dipilih jalan terus. Jam mengikuti jam HP.</p>
-<p class="dim" id="shiftinfo"></p>
-<div oninput="shiftDirty=true" onchange="shiftDirty=true"><div id="shiftlist"></div></div>
-<button id="shiftadd" onclick="tambahShift()">Tambah shift</button> <button class="primary" onclick="simpanShift()">Simpan shift</button></details>
-<details><summary>Notif Discord</summary><p class="dim" id="hooksts"></p>
-<input id="hook" type="password" placeholder="Link webhook (kosongkan untuk mematikan)"><button onclick="send('webhook',{value:$('hook').value})">Simpan notif</button></details>
-<details class="adm"><summary>User</summary>
-<input id="nu" placeholder="Username (3-20 karakter)" autocomplete="off">
-<input id="np" type="password" placeholder="Password (min 6 karakter)" autocomplete="new-password">
-<select id="nr"><option value="user">User</option><option value="admin">Admin</option></select>
-<input id="nm" type="number" min="0" max="1000" placeholder="Batas jumlah HP (kosong = tanpa batas)">
-<button class="primary" onclick="tambahUser()">Daftarkan user</button><div id="users"></div></details>
-<details><summary>Log HP</summary><div id="logs"></div></details>
-</div>
-
-<div data-tab="script">
-<h2>Script di dalam game</h2>
-<p class="dim">Berlaku untuk semua akun milikmu. Perubahan sampai ke game dalam belasan detik, tanpa rejoin.</p>
-<input id="cari" placeholder="Cari script" oninput="saringScript()">
-<div class="chips" id="chips"></div>
-<div id="scripts"></div>
-</div>
-
-<div data-tab="inventory">
-<div class="stats" id="stats"></div>
-<section><h2>Per akun</h2><div class="scroll"><table id="inv"></table></div>
-<p class="dim">Data muncul setelah script Lua berjalan di dalam game.</p></section>
-</div>
-</main></div>
-<div id="msg" role="status" onclick="this.textContent=''"></div>
-<script>
-const $ = id => document.getElementById(id);
-let me = null, data = null, ownerPilih = "", tabAktif = "setting";
-const el = (tag, cls, text) => {
-  const e = document.createElement(tag);
-  e.className = cls || "";
-  if (text !== undefined) e.textContent = text;
-  return e;
-};
-const tombol = (text, cls, fn) => { const b = el("button", cls, text); b.onclick = fn; return b; };
-const angka = n => n == null ? "-" : n.toLocaleString("id-ID");
-async function call(url, body) {
-  const opt = body ? {method:"POST", headers:{"x-hub":"1"}, body:JSON.stringify(body)} : {};
-  const r = await fetch(url, opt);
-  const d = await r.json();
-  if (r.status === 401) { tampilLogin(); throw Object.assign(new Error(d.message), {auth:true}); }
-  if (!r.ok) throw new Error(d.message);
-  return d;
-}
-function tampilLogin() { me = null; $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
-function tab(t) {
-  tabAktif = t;
-  for (const e of document.querySelectorAll("[data-tab]")) e.classList.toggle("hidden", e.dataset.tab !== t);
-  for (const b of document.querySelectorAll("#side [data-t]")) b.classList.toggle("on", b.dataset.t === t);
-  // setelan script selalu milik sendiri, jadi pilihan user disembunyikan di tab itu
-  $("pilih").classList.toggle("hidden", me?.role !== "admin" || t === "script");
-}
-async function tampilApp() {
-  $("login").classList.add("hidden");
-  $("app").classList.remove("hidden");
-  const admin = me.role === "admin";
-  for (const e of document.querySelectorAll(".adm")) e.classList.toggle("hidden", !admin);
-  $("pilih").classList.toggle("hidden", !admin);
-  ownerPilih = me.username;
-  shiftDirty = false; grafikDirty = false; shiftSig = "";
-  for (const k of Object.values(kartuScript)) k.dirty = false;
-  tab("setting");
-  if (admin) await muatUser();
-  refresh();
-}
-async function masuk(ev) {
-  ev.preventDefault();
-  $("lb").disabled = true;
-  try {
-    me = (await call("/api/login", {username: $("lu").value.trim(), password: $("lp").value})).user;
-    $("lp").value = "";
-    tampilApp();
-  } catch (e) { $("msg").textContent = e.message; }
-  $("lb").disabled = false;
-  return false;
-}
-async function keluar() { try { await call("/api/logout", {}); } catch {} tampilLogin(); }
-function gantiPw() {
-  const lama = prompt("Password lama:");
-  if (lama === null) return;
-  const baru = prompt("Password baru (min 6 karakter):");
-  if (baru !== null) send("password", {old: lama, password: baru});
-}
-const UNTUK_OWNER = ["akun-tambah", "akun-hapus", "rejoin", "run", "device-remove"];
-async function send(name, body) {
-  $("msg").textContent = "Memproses...";
-  let ok = false;
-  try {
-    const kirim = UNTUK_OWNER.includes(name) ? {...body, owner: ownerPilih} : body;
-    $("msg").textContent = (await call("/api/" + name, kirim)).message;
-    ok = true;
-  } catch (e) { if (!e.auth) $("msg").textContent = e.message; }
-  refresh();
-  return ok;
-}
-async function tambahAkun() { if (await send("akun-tambah", {text: $("cookies").value})) $("cookies").value = ""; }
-function gantiOwner() { ownerPilih = $("owner").value; refresh(); }
-async function muatUser() {
-  const list = (await call("/api/users", {})).users;
-  $("owner").replaceChildren(...list.map(u => { const o = el("option", "", u.username); o.value = u.username; return o; }));
-  $("owner").value = ownerPilih;
-  $("users").replaceChildren(...list.map(u => {
-    const row = el("div", "acc"), info = el("div");
-    info.append(el("b", "", u.username + " (" + u.role + ")"), el("br"), el("small", "", u.hp + " HP | batas: " + (u.maxHp == null ? "tanpa batas" : u.maxHp)));
-    const del = tombol("Hapus", "danger", async () => { if (confirm("Hapus user " + u.username + " beserta akun dan HP-nya?") && await send("user-remove", {username: u.username})) muatUser(); });
-    del.disabled = u.username === me.username;
-    row.append(info,
-      tombol("Batas HP", "", async () => { const v = prompt("Batas HP (kosong = tanpa batas):", u.maxHp ?? ""); if (v !== null && await send("user-limit", {username: u.username, maxHp: v})) muatUser(); }),
-      tombol("Reset password", "", () => { const p = prompt("Password baru (min 6 karakter):"); if (p !== null) send("user-password", {username: u.username, password: p}); }),
-      del);
-    return row;
-  }));
-}
-async function tambahUser() {
-  if (await send("user-add", {username: $("nu").value.trim(), password: $("np").value, role: $("nr").value, maxHp: $("nm").value})) {
-    $("nu").value = $("np").value = $("nm").value = "";
-    muatUser();
-  }
-}
-const FITUR_UI = {
-  notif: "Notifikasi Discord", rejoin: "Rejoin otomatis", press: "Auto press captcha",
-  antiAfk: "Anti AFK", trim: "Trim RAM", shift: "Shift akun"
-};
-const warna = st => st === "In game" ? "ok" : ["Perlu dicek", "Cookie mati", "Gagal inject"].includes(st) ? "bad" : ["Berhenti", "Menunggu", "Menunggu slot", "Di luar shift", "HP offline"].includes(st) ? "" : "warn";
-
-const MAKS_SHIFT = 8;
-let shiftDirty = false, shiftDraft = [], shiftRows = [], shiftSig = "", grafikDirty = false;
-const ambilSemua = () => shiftRows.map(r => ({
-  start: r.a.value, end: r.b.value,
-  accounts: [...r.box.querySelectorAll("input")].filter(i => i.checked).map(i => i.value)
-}));
-let akunSendiri = [], shiftData = [];
-function renderShift(force) {
-  if (shiftDirty && !force) return;
-  const sh = shiftDirty ? shiftDraft : shiftData;
-  const sig = JSON.stringify([sh, akunSendiri.map(a => [a.id, a.name])]);
-  if (!force && sig === shiftSig) return;
-  shiftSig = sig;
-  shiftRows = sh.map((c, n) => {
-    const dipilih = (c.accounts || []).map(String);
-    const root = el("section"), judul = el("div", "bar"), jam = el("div", "bar");
-    judul.append(el("h2", "", "Shift " + (n + 1)), tombol("Hapus shift", "danger", () => ubahShift(d => d.splice(n, 1))));
-    const a = el("input"), b = el("input");
-    a.type = b.type = "time"; a.value = c.start || ""; b.value = c.end || "";
-    jam.append(a, el("span", "dim", "sampai"), b);
-    const box = el("div");
-    box.append(...akunSendiri.map(x => {
-      const row = el("label", "tg"), cb = el("input");
-      cb.type = "checkbox"; cb.value = String(x.id); cb.checked = dipilih.includes(String(x.id));
-      row.append(el("span", "", x.name), cb);
-      return row;
-    }));
-    root.append(judul, jam, box);
-    return { root, a, b, box };
-  });
-  $("shiftlist").replaceChildren(...shiftRows.map(r => r.root));
-  $("shiftadd").disabled = shiftRows.length >= MAKS_SHIFT;
-  $("shiftinfo").textContent = shiftRows.length + " dari maksimal " + MAKS_SHIFT + " shift";
-}
-function ubahShift(fn) { const d = ambilSemua(); fn(d); shiftDraft = d; shiftDirty = true; renderShift(true); }
-function tambahShift() { ubahShift(d => { if (d.length < MAKS_SHIFT) d.push({start: "", end: "", accounts: []}); }); }
-async function simpanShift() {
-  const shifts = ambilSemua();
-  if (await send("shift", {shifts})) { shiftDirty = false; shiftData = shifts; renderShift(true); }
-}
-async function simpanGrafik() {
-  if (await send("grafik", {fps: $("fps").value, res: $("res").value})) { grafikDirty = false; refresh(); }
-}
-function renderSettings(s) {
-  if (!grafikDirty) { $("fps").value = s.fps || ""; $("res").value = s.res || ""; }
-  shiftData = s.shift || []; renderShift();
-  $("srv").textContent = "Server saat ini: " + s.server;
-  $("hooksts").textContent = "Webhook: " + (s.webhook ? "sudah diatur" : "belum diatur");
-  $("fitur").replaceChildren(...Object.entries(FITUR_UI).map(([k, judul]) => {
-    const row = el("label", "tg"), cb = el("input");
-    cb.type = "checkbox"; cb.checked = !!s.features[k];
-    cb.onchange = () => { cb.disabled = true; send("fitur", {name: k, value: cb.checked}); };
-    row.append(el("span", "", judul), cb);
-    return row;
-  }));
-}
-function renderSetting(d) {
-  const hpNama = Object.fromEntries(d.devices.map(v => [v.id, v.name]));
-  $("devs").replaceChildren(...(d.devices.length ? d.devices.map(v => {
-    const box = el("div", "hp"), screen = el("div", "screen");
-    const isi = d.accounts.filter(a => a.device === v.id);
-    for (let i = 0; i < 6; i++) {
-      const a = isi.find(x => x.slot === i);
-      screen.append(el("i", a ? warna(a.status) : "", a ? a.name : "kosong"));
-    }
-    const info = !v.online ? "Offline" : (v.running ? "Berjalan" : v.jalan ? "Siap, menunggu" : "Berhenti")
-      + (v.cpu?.usagePercent != null ? " | CPU " + v.cpu.usagePercent + "%" : "")
-      + (v.ram?.availableMb != null ? " | RAM sisa " + angka(v.ram.availableMb) + " MB" : "");
-    const aksi = el("div", "bar");
-    aksi.append(v.jalan ? tombol("Stop", "", () => send("run", {jalan: false, device: v.id})) : tombol("Mulai", "primary", () => send("run", {jalan: true, device: v.id})));
-    if (!v.online) aksi.append(tombol("Hapus HP", "danger", () => { if (confirm("Hapus " + v.name + "? Pastikan Roblox di HP itu sudah mati, akunnya akan dipindah.")) send("device-remove", {id: v.id}); }));
-    box.append(el("b", "", v.name + " (" + isi.length + "/6)"), el("br"), el("small", "", info), screen, aksi);
-    return box;
-  }) : [el("p", "dim", "Belum ada HP. Jalankan hub_user.js di HP dan login dengan akun " + d.owner + ".")]));
-  $("judulAkun").textContent = "Akun Roblox (" + d.accounts.length + ")";
-  $("list").replaceChildren(...d.accounts.map(a => {
-    const row = el("div", "acc"), info = el("div");
-    info.append(el("b", "", a.name), el("br"), el("small", "",
-      (a.device ? hpNama[a.device] + ", slot " + (a.slot + 1) : "Belum dapat HP")
-      + (a.ramMb != null ? " | RAM " + angka(a.ramMb) + " MB" : "") + " | Rejoin " + a.rejoins));
-    const re = tombol("Rejoin", "", () => send("rejoin", {id: a.id}));
-    re.disabled = !a.device || a.status === "HP offline";
-    row.append(info, el("span", "badge " + warna(a.status), a.status), re,
-      tombol("Hapus", "danger", () => { if (confirm("Hapus " + a.name + "?")) send("akun-hapus", {id: a.id}); }));
-    return row;
-  }));
-  // simpan posisi buka/tutup log saat digambar ulang
-  const buka = new Set([...$("logs").querySelectorAll("details[open]")].map(e => e.dataset.id));
-  $("logs").replaceChildren(...d.devices.map(v => {
-    const box = el("details");
-    box.dataset.id = v.id; box.open = buka.has(v.id);
-    box.append(el("summary", "", v.name), el("pre", "", v.logs.join("\\n")));
-    return box;
-  }));
-}
-function renderInventory(d) {
-  const items = [...new Set(d.accounts.flatMap(a => Object.keys(a.inv?.items || {})))].sort();
-  const jumlah = fn => d.accounts.reduce((n, a) => n + (a.inv ? fn(a.inv) : 0), 0);
-  const hero = inv => Object.values(inv.items).reduce((x, y) => x + y, 0);
-  const label = k => k.replace(/^sc_/, "");
-  const kartu = (judul, nilai) => { const c = el("section"); c.append(el("small", "", judul), el("b", "", angka(nilai))); return c; };
-  $("stats").replaceChildren(
-    kartu("Total gems", jumlah(i => i.gems)), kartu("Total hero", jumlah(hero)),
-    ...items.map(k => kartu(label(k), jumlah(i => i.items[k] || 0))));
-  const baris = (tag, sel) => { const tr = el("tr"); tr.append(...sel.map(x => el(tag, "", x))); return tr; };
-  const lalu = at => { const s = Math.round((Date.now() - at) / 1000); return s < 90 ? s + " dtk lalu" : s < 5400 ? Math.round(s / 60) + " mnt lalu" : Math.round(s / 3600) + " jam lalu"; };
-  $("inv").replaceChildren(
-    baris("th", ["Akun", "Level", "Gems", ...items.map(label), "Total hero", "Update"]),
-    ...d.accounts.map(a => baris("td", a.inv
-      ? [a.name, angka(a.inv.level), angka(a.inv.gems), ...items.map(k => angka(a.inv.items[k] || 0)), angka(hero(a.inv)), lalu(a.inv.at)]
-      : [a.name, "-", "-", ...items.map(() => "-"), "-", "belum ada"])));
-}
-const SCRIPT_UI = ${JSON.stringify(SCRIPTS)};
-let grup = "Semua";
-const kartuScript = {};
-function buatScript() {
-  for (const sc of SCRIPT_UI) {
-    const card = el("div", "sc"), atas = el("div", "bar"), teks = el("div"), sw = el("input");
-    sw.type = "checkbox";
-    sw.setAttribute("aria-label", sc.judul);
-    teks.append(el("b", "", sc.judul), el("br"), el("small", "", sc.ket));
-    atas.append(teks, sw);
-    card.append(atas);
-    const k = kartuScript[sc.id] = { sc, card, sw, input: {}, dirty: false, sibuk: false };
-    sw.onchange = async () => {
-      k.sibuk = true;
-      await send("script", {id: sc.id, on: sw.checked});
-      k.sibuk = false;
-      refresh();
-    };
-    if (sc.fields.length) {
-      const box = el("details");
-      box.append(el("summary", "", "Atur"));
-      for (const f of sc.fields) {
-        const label = el("label", f.type === "bool" ? "tg" : ""), input = el(f.type === "area" ? "textarea" : "input");
-        if (f.type === "bool") input.type = "checkbox";
-        else if (f.type === "number") Object.assign(input, {type: "number", min: f.min, max: f.max, step: "any"});
-        if (f.type === "area") input.rows = 3;
-        input.oninput = () => k.dirty = true;
-        label.append(el("span", "", f.label), input);
-        box.append(label);
-        k.input[f.k] = input;
-      }
-      box.append(tombol("Simpan", "primary", async () => {
-        const values = Object.fromEntries(sc.fields.map(f => [f.k, f.type === "bool" ? k.input[f.k].checked : k.input[f.k].value]));
-        if (await send("script", {id: sc.id, values})) { k.dirty = false; refresh(); }
-      }));
-      card.append(box);
-    }
-    $("scripts").append(card);
-  }
-  $("chips").replaceChildren(...["Semua", ...new Set(SCRIPT_UI.map(s => s.grup))].map(g =>
-    tombol(g, g === grup ? "on" : "", ev => { grup = g; for (const b of $("chips").children) b.classList.toggle("on", b === ev.target); saringScript(); })));
-}
-function saringScript() {
-  const q = $("cari").value.toLowerCase();
-  for (const {sc, card} of Object.values(kartuScript)) {
-    card.classList.toggle("hidden", !((grup === "Semua" || sc.grup === grup) && (sc.judul + " " + sc.ket).toLowerCase().includes(q)));
-  }
-}
-function renderScript(cfg) {
-  for (const k of Object.values(kartuScript)) {
-    const c = cfg[k.sc.id];
-    if (!k.sibuk) { k.sw.checked = !!c.on; k.card.classList.toggle("on", !!c.on); }
-    if (k.dirty) continue; // jangan timpa yang sedang diketik
-    for (const f of k.sc.fields) {
-      const input = k.input[f.k];
-      if (f.type === "bool") input.checked = !!c[f.k];
-      else if (document.activeElement !== input) input.value = c[f.k];
-    }
-  }
-}
-buatScript();
-let loading = false, again = false;
-async function refresh() {
-  if (!me) return;
-  if (loading) { again = true; return; }
-  loading = true;
-  try {
-    const d = await call("/api/data?owner=" + encodeURIComponent(ownerPilih));
-    me = d.me;
-    $("who").textContent = me.username + " (" + me.role + ")";
-    data = d;
-    renderSetting(d);
-    renderInventory(d);
-    // pengaturan selalu milik sendiri
-    const sendiri = d.owner === me.username ? d : await call("/api/data");
-    akunSendiri = sendiri.accounts;
-    renderSettings(sendiri.settings);
-    renderScript(sendiri.settings.script);
-  } catch (e) { if (!e.auth) $("msg").textContent = "Tidak tersambung."; }
-  loading = false;
-  if (again) { again = false; refresh(); }
-}
-async function boot() {
-  try { me = (await call("/api/data")).me; tampilApp(); }
-  catch (e) { tampilLogin(); }
-}
-boot(); setInterval(refresh, 5000);
-</script>`;
-
-// ---------- SERVER ----------
-async function bacaBody(req) {
-    let raw = "";
-    for await (const chunk of req) {
-        raw += chunk;
-        if (raw.length > 500000) throw new Error("Data terlalu besar.");
-    }
-    return JSON.parse(raw || "{}");
-}
-
-function utama() {
-require("http").createServer(async (req, res) => {
-    const url = new URL(req.url, "http://x");
-    const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
-    const reply = (code, data, extra = {}) => {
-        res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
-        res.end(JSON.stringify(data));
-    };
-    if (req.method === "GET" && url.pathname === "/") {
-        res.writeHead(200, {
-            "Content-Type": "text/html; charset=utf-8",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store"
-        });
-        return res.end(PAGE);
-    }
-    try {
-        // header kustom ini tidak bisa dikirim lintas situs tanpa izin, jadi menahan CSRF
-        if (req.method === "POST" && req.headers["x-hub"] !== "1") return reply(403, { message: "Permintaan ditolak." });
-        const body = await bacaBody(req);
-
-        if (url.pathname === "/api/login") {
-            const { token, user } = login(String(body.username || ""), String(body.password || ""), ip);
-            const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
-            return reply(200, { user }, {
-                "Set-Cookie": `sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL / 1000}${secure}`
-            });
-        }
-
-        const sesi = sesiDari(req);
-        if (!sesi) return reply(401, { message: "Belum login." });
-        const { me, token } = sesi;
-        const admin = me.role === "admin";
-
-        if (url.pathname === "/api/me") return reply(200, { user: me });
-        if (url.pathname === "/api/logout") {
-            sessions.delete(token);
-            return reply(200, { message: "Keluar." }, { "Set-Cookie": "sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0" });
-        }
-
-        // HP engine melapor memakai login user (admin juga boleh menjalankan hub_user.js)
-        if (url.pathname === "/api/agent") return reply(200, lapor(me, body));
-
-        // Admin boleh melihat dan mengatur akun/HP milik user lain lewat parameter owner
-        const minta = admin && (body.owner || url.searchParams.get("owner"));
-        const owner = (minta && findUser(load(), minta)?.username) || me.username;
-
-        const nama = url.pathname.slice(5);
-        if (nama === "data") return reply(200, { me, ...dataPanel(owner) });
-        if (req.method === "POST" && nama === "akun-tambah") return reply(200, { message: await tambahAkun(owner, body.text) });
-        if (req.method === "POST" && ["akun-hapus", "rejoin", "run", "device-remove"].includes(nama)) {
-            return reply(200, { message: aksiAkun(nama, body, owner) });
-        }
-        if (["server", "webhook", "fitur", "shift", "grafik", "script"].includes(nama)) {
-            // fitur, server, dan webhook milik masing-masing user, tidak memengaruhi user lain
-            return reply(200, { message: await aksiHub(nama, body, me.username) });
-        }
-        if (["users", "user-add", "user-remove", "user-password", "user-limit", "password"].includes(nama)) {
-            return reply(200, kelolaUser(nama, body, me, token));
-        }
-        throw new Error("Aksi tidak dikenal.");
-    } catch (e) {
-        reply(e.status || 400, { message: e.message });
-    }
-}).on("error", e => { print("[!] Panel gagal: " + e.message); process.exit(1); })
-  .listen(PORT, "127.0.0.1", () => {
-      print(`Panel: http://localhost:${PORT}/`);
-      if (process.env.NO_TUNNEL !== "1") tunnel();
-  });
-}
-
-mulai();
+--==================================================
+-- 1MAIN : SEMUA SCRIPT DALAM SATU FILE
+-- ON/OFF dan setelan diatur dari panel (tab Script).
+-- Alur: panel -> hub_user.js (127.0.0.1:3001) -> script ini.
+-- Taruh di autoexec executor, atau load lewat loadstring dari GitHub.
+--==================================================
+
+local HUB = "http://127.0.0.1:3001"
+local CEK_SETELAN = 10 -- detik
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+
+local env = (getgenv and getgenv()) or _G
+if env.HubMain then return end -- jangan jalan dobel
+env.HubMain = true
+
+local http_kirim = (syn and syn.request) or (http and http.request) or http_request or request
+if not http_kirim then
+    env.HubMain = false
+    return warn("[HUB] Executor ini tidak punya fungsi request")
+end
+
+local player = Players.LocalPlayer
+local getups = (debug and debug.getupvalues) or getupvalues
+local CFG = {} -- id script -> { on = bool, ...setelan }
+
+--==================================================
+-- ALAT BERSAMA
+--==================================================
+local cache = {}
+local function modul(folder, nama)
+    local key = folder .. "." .. nama
+    cache[key] = cache[key] or require(RS:WaitForChild(folder):WaitForChild(nama))
+    return cache[key]
+end
+local function remote(nama)
+    return RS:WaitForChild("Remotes"):WaitForChild(nama)
+end
+
+local function GetData()
+    local UI = modul("Client", "UI")
+    if type(UI.Data) == "function" then
+        local ok, data = pcall(UI.Data)
+        if ok and type(data) == "table" then return data end
+    end
+    if getups and type(UI.OnData) == "function" then
+        local ok, values = pcall(getups, UI.OnData)
+        if ok then
+            for _, v in pairs(values) do
+                if type(v) == "table" and type(v.owned) == "table" then return v end
+            end
+        end
+    end
+    return nil
+end
+
+local function daftar(teks)
+    local hasil = {}
+    for s in string.gmatch(tostring(teks or ""), "[^,\n]+") do
+        s = s:match("^%s*(.-)%s*$")
+        if s ~= "" then table.insert(hasil, s) end
+    end
+    return hasil
+end
+
+local function nilaiHero(data, id)
+    local h = data and data.owned and data.owned[id]
+    if type(h) == "table" then return tonumber(h.value) or 0 end
+    return tonumber(h) or 0
+end
+
+local function levelHero(data, id)
+    return tonumber(data and data.lv and data.lv[id]) or 0
+end
+
+-- Jalankan fn berulang selama script-nya ON. fn boleh mengembalikan jeda (detik).
+local function ulang(id, fn, saatMati)
+    task.spawn(function()
+        local hidup = false
+        while true do
+            local c = CFG[id]
+            if c and c.on then
+                hidup = true
+                local ok, jeda = pcall(fn, c)
+                if not ok then warn("[" .. id .. "]", jeda); jeda = 5 end
+                task.wait(math.max(tonumber(jeda) or tonumber(c.interval) or 5, 0.1))
+            else
+                if hidup and saatMati then pcall(saatMati) end
+                hidup = false
+                task.wait(2)
+            end
+        end
+    end)
+end
+
+local function masihOn(id)
+    return CFG[id] ~= nil and CFG[id].on == true
+end
+
+--==================================================
+-- SKIP TUTORIAL (sekali per join)
+--==================================================
+local sudahTutorial = false
+ulang("tutorial", function()
+    if sudahTutorial then return 30 end
+    sudahTutorial = true
+    local Event = remote("Tutorial")
+    pcall(function() Event:InvokeServer("pull") end)
+    task.wait(5)
+    pcall(function() Event:InvokeServer("done") end)
+    return 30
+end)
+
+--==================================================
+-- SETTINGAN LOW (dikirim ulang hanya kalau setelannya berubah)
+--==================================================
+local terakhirLow
+ulang("low", function(c)
+    local tanda = table.concat({ tostring(c.sbAuto), tostring(c.cutin), tostring(c.flash),
+        tostring(c.fx), tostring(c.nums), tostring(c.speed), tostring(c.raidAuto) }, "|")
+    if tanda == terakhirLow then return 5 end
+    local Event = remote("Setting")
+    for _, k in ipairs({ "sbAuto", "cutin", "flash", "fx", "nums" }) do
+        Event:FireServer("opt", { k, c[k] })
+    end
+    Event:FireServer("speed", c.speed)
+    Event:FireServer("raidAuto", c.raidAuto)
+    terakhirLow = tanda
+    return 5
+end, function() terakhirLow = nil end)
+
+--==================================================
+-- ANTI AFK
+--==================================================
+ulang("antiafk", function(c)
+    task.wait(c.interval)
+    if not masihOn("antiafk") then return 1 end
+    local VirtualUser = game:GetService("VirtualUser")
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new(0, 0))
+    return 1
+end)
+
+--==================================================
+-- AUTO CLAIM QUEST & CODE
+--==================================================
+ulang("quest", function()
+    remote("Claim"):InvokeServer("all")
+end)
+
+ulang("code", function(c)
+    local Event = remote("Code")
+    for _, code in ipairs(daftar(c.codes)) do
+        if not masihOn("code") then break end
+        local ok, hasil = pcall(function() return Event:InvokeServer(code) end)
+        print("[CODE]", code, ok, type(hasil) == "table" and tostring(hasil.msg or hasil.ok) or tostring(hasil))
+        task.wait(c.jeda)
+    end
+end)
+
+--==================================================
+-- AUTO SUMMON
+--==================================================
+ulang("summon", function(c)
+    local data = GetData()
+    if not data then return 5 end
+    local level = tonumber(data.level) or 0
+    if c.maxLevel > 0 and level >= c.maxLevel then return 30 end
+    if (tonumber(data.gems) or 0) < c.minGems then return 15 end
+
+    local Roll = remote("Roll")
+    local kurang = {}
+    for _, id in ipairs(daftar(c.heroes)) do
+        if nilaiHero(data, id) < c.target then table.insert(kurang, id) end
+    end
+
+    if #kurang == 0 then
+        if not c.normal then return 15 end
+        Roll:InvokeServer(50, nil, nil, nil, "normal")
+        return c.interval
+    end
+    for _, id in ipairs(kurang) do
+        data = GetData()
+        if not masihOn("summon") or not data or (tonumber(data.gems) or 0) < c.minGems then break end
+        print("[SUMMON]", id)
+        Roll:InvokeServer(50, nil, nil, id, "normal")
+        task.wait(c.interval)
+    end
+    return c.interval
+end)
+
+--==================================================
+-- AUTO PICK TEAM
+--==================================================
+local timTerakhir
+local function pasangTim(c, paksa)
+    local data = GetData()
+    if not data or type(data.owned) ~= "table" then return end
+    local Defs = modul("Shared", "Defs")
+    local tim = {}
+
+    local ukuran = Defs.TeamSize or 4
+    local dipilih, semua = {}, {}
+    for id in pairs(data.owned) do
+        local def = Defs.Chars[id]
+        if def then
+            table.insert(semua, { id = id, rarity = tonumber(def.rarity) or 0, atk = tonumber(def.atk) or 0 })
+        end
+    end
+    table.sort(semua, function(a, b)
+        if a.rarity ~= b.rarity then return a.rarity > b.rarity end
+        if a.atk ~= b.atk then return a.atk > b.atk end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    for _, id in ipairs(daftar(c.priority)) do
+        if #tim < ukuran and data.owned[id] and Defs.Chars[id] and not dipilih[id] then
+            table.insert(tim, id); dipilih[id] = true
+        end
+    end
+    for _, h in ipairs(semua) do
+        if #tim < ukuran and not dipilih[h.id] then
+            table.insert(tim, h.id); dipilih[h.id] = true
+        end
+    end
+
+    local tanda = table.concat(tim, ",")
+    if #tim > 0 and (paksa or tanda ~= timTerakhir) then
+        modul("Shared", "Net").Event("SetTeam"):FireServer(tim)
+        timTerakhir = tanda
+        print("[TEAM]", tanda)
+    end
+end
+ulang("team", function(c) pasangTim(c) end, function() timTerakhir = nil end)
+
+-- pasang ulang team lengkap sebelum raid dibuat (kalau auto team ON)
+local function timSebelumRaid()
+    if not masihOn("team") then return end
+    local ok, err = pcall(pasangTim, CFG.team, true)
+    if not ok then warn("[TEAM]", err) end
+    task.wait(1)
+end
+
+--==================================================
+-- AUTO RAID GUN -> RAID GOLEM
+--==================================================
+local raidState = { mode = nil, gun = 0, golem = 0 }
+
+-- tier tertinggi yang batas power-nya sudah terlewati (0 = belum ada)
+local function tierDari(power, batas)
+    for tier = #batas, 1, -1 do
+        if power > batas[tier] then return tier end
+    end
+    return 0
+end
+
+-- Team Power dari HUD. Teksnya "98.000" (titik = ribuan). Akhiran K/M/B juga dibaca.
+local function bacaPower()
+    local obj = player:FindFirstChild("PlayerGui")
+    for _, nama in ipairs({ "RollBrawl", "HUD", "panel", "TeamPower", "Label" }) do
+        obj = obj and obj:FindFirstChild(nama)
+    end
+    if not obj then return nil end
+    local teks = tostring(obj.Text):gsub("<[^>]*>", "")
+    local angka, akhiran = teks:match("(%d[%d%.,]*)%s*([KkMmBb]?)")
+    if not angka then return nil end
+    if akhiran ~= "" then
+        local kali = ({ k = 1e3, m = 1e6, b = 1e9 })[akhiran:lower()]
+        local n = tonumber((angka:gsub(",", ".")))
+        return n and n * kali
+    end
+    return tonumber((angka:gsub("%D", "")))
+end
+
+-- Golem: alurnya sama dengan Raid Gun (back, create, start), tanpa join party orang lain
+local function buatGolem(data, c)
+    local Raid = remote("Raid")
+    Raid:InvokeServer("back")
+    task.wait(0.3)
+    timSebelumRaid()
+    Raid:InvokeServer("create", raidState.golem, "rb_golem")
+    task.wait(5)
+    Raid:InvokeServer("start", nil, nil)
+end
+
+local function golem(data, c)
+    if raidState.mode ~= "golem" then
+        raidState.mode = "golem"
+        raidState.gems = tonumber(data.gems) or 0
+        print("[RAID] Pindah ke RAID GOLEM")
+        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
+        buatGolem(data, c) -- raid pertama langsung dibuat
+        return 0.3
+    end
+    local gems = tonumber(data.gems) or 0
+    local naik = gems > raidState.gems
+    raidState.gems = gems
+    if naik then buatGolem(data, c) end
+    return 0.3
+end
+
+local function buatRaidGun(data, c)
+    local Raid = remote("Raid")
+    Raid:InvokeServer("back")
+    task.wait(0.3)
+    timSebelumRaid()
+    Raid:InvokeServer("create", raidState.gun, "raid_gun")
+    task.wait(5)
+    Raid:InvokeServer("start", nil, nil)
+end
+
+local function raid(data, c)
+    if raidState.mode ~= "raid" then
+        raidState.mode = "raid"
+        raidState.gems = tonumber(data.gems) or 0
+        print("[RAID] Pindah ke RAID GUN")
+        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
+        local Evolve = remote("Evolve")
+        pcall(function() Evolve:InvokeServer("tempest", "craftmedal") end)
+        task.wait(0.5)
+        pcall(function() Evolve:InvokeServer("flamemask", "craftmedal") end)
+        buatRaidGun(data, c) -- raid pertama langsung dibuat
+        return 0.3
+    end
+    -- berikutnya: raid baru setiap gems bertambah (raid sebelumnya selesai)
+    local gems = tonumber(data.gems) or 0
+    local naik = gems > raidState.gems
+    raidState.gems = gems
+    if naik then buatRaidGun(data, c) end
+    return 0.3
+end
+
+-- id tetap "story" supaya tombol ON/OFF di panel tidak perlu diubah
+ulang("story", function(c)
+    local data = GetData()
+    if not data then return 5 end
+
+    -- Mode dan tier hanya naik, supaya tidak bolak-balik saat team diganti
+    local power = bacaPower()
+    if power then
+        raidState.gun = math.max(raidState.gun, tierDari(power,
+            { c.raidPower or 40000, c.gun2Power or 50000, c.gun3Power or 60000 }))
+        raidState.golem = math.max(raidState.golem, tierDari(power,
+            { c.golem1Power or 70000, c.golem2Power or 100000, c.golem3Power or 200000 }))
+    end
+    if raidState.golem > 0 then
+        return golem(data, c)
+    end
+    if raidState.gun > 0 then
+        return raid(data, c)
+    end
+    if not power then
+        print("[RAID] Menunggu Team Power muncul di HUD")
+    end
+    return 5
+end, function()
+    raidState.mode, raidState.gun, raidState.golem = nil, 0, 0
+end)
+
+--==================================================
+-- AUTO USE LIONESS
+--==================================================
+ulang("lioness", function(c)
+    local data = GetData()
+    if not data then return 5 end
+    if nilaiHero(data, "lioness") < c.target and (tonumber(data.sc_lioness) or 0) > 0 then
+        remote("Level"):InvokeServer("secret", "lioness")
+    end
+end)
+
+--==================================================
+-- AUTO UPGRADE HERO (dupe)
+--==================================================
+ulang("upgradehero", function()
+    local data = GetData()
+    if not data or type(data.dupes) ~= "table" then return end
+    local Level = remote("Level")
+    local antre = {}
+    for key, n in pairs(data.dupes) do
+        if (tonumber(n) or 0) > 0 then table.insert(antre, key) end
+    end
+    table.sort(antre)
+    for _, key in ipairs(antre) do
+        while masihOn("upgradehero") do
+            data = GetData()
+            if not data or (tonumber(data.dupes and data.dupes[key]) or 0) <= 0 then break end
+            local hasil = Level:InvokeServer("dupe", key)
+            if type(hasil) ~= "table" or hasil.ok ~= true then break end
+            print("[UPGRADE HERO]", key, hasil.stars)
+            task.wait(0.3)
+        end
+    end
+end)
+
+--==================================================
+-- AUTO AWAKEN
+--==================================================
+ulang("awaken", function()
+    local data = GetData()
+    if not data then return end
+    local Defs = modul("Shared", "Defs")
+    for key in pairs(data.owned or {}) do
+        if not masihOn("awaken") then break end
+        local char = Defs.Chars[key]
+        if char and char.rarity >= 1 and not Defs.IsSecret(key) and not (data.evo and data.evo[key] == true)
+            and Defs.AwakenReq(key) and Defs.CanAwaken(data, key) then
+            local hasil = remote("Evolve"):InvokeServer(key)
+            print("[AWAKEN]", key, type(hasil) == "table" and tostring(hasil.ok) or tostring(hasil))
+            task.wait(0.5)
+        end
+    end
+end)
+
+--==================================================
+-- AUTO UPGRADE GEAR (yang dipakai team aktif)
+--==================================================
+ulang("upgradegear", function()
+    local data = GetData()
+    if not data then return end
+    local Gear = remote("Gear")
+    local sudah = {}
+    for _, hero in ipairs(data.team or {}) do
+        local pakai = data.equip and data.equip[hero]
+        if type(pakai) == "table" then
+            for slot = 1, 20 do
+                local id = pakai[slot]
+                if not masihOn("upgradegear") then return end
+                if type(id) == "string" and id ~= "" and not sudah[id] then
+                    sudah[id] = true
+                    Gear:InvokeServer("upgrade", id)
+                    task.wait(0.5)
+                end
+            end
+        end
+    end
+end)
+
+--==================================================
+-- AUTO PASANG GEAR ATK TERBAIK
+--==================================================
+local function pasangGear()
+    local data = GetData()
+    if not data or type(data.team) ~= "table" or type(data.gear) ~= "table" or type(data.equip) ~= "table" then return end
+    local Gear = remote("Gear")
+    local SLOT = modul("Shared", "Meta").GearSlots
+    local isFunc = Gear:IsA("RemoteFunction")
+    local function kirim(...)
+        local args = { ... }
+        local ok = pcall(function()
+            if isFunc then Gear:InvokeServer(unpack(args)) else Gear:FireServer(unpack(args)) end
+        end)
+        task.wait(0.3)
+        return ok
+    end
+    local function ada(d, id) return id and id ~= "" and type(d.gear[id]) == "table" end
+    local function atk(g) return tonumber(type(g) == "table" and g.s and g.s.atk) or 0 end
+
+    local aktif, tim = {}, {}
+    for _, hero in pairs(data.team) do
+        if hero and not tim[hero] then tim[hero] = true; table.insert(aktif, hero) end
+    end
+
+    -- lepas gear dari hero yang tidak dipakai
+    for hero, slots in pairs(data.equip) do
+        if not tim[hero] and type(slots) == "table" then
+            for s = 1, SLOT do
+                if ada(data, slots[s]) then kirim("unequip", hero, s) end
+            end
+        end
+    end
+    data = GetData()
+    if not data then return end
+
+    local pemilik = {}
+    for hero, slots in pairs(data.equip) do
+        if tim[hero] and type(slots) == "table" then
+            for s = 1, SLOT do
+                if ada(data, slots[s]) then pemilik[slots[s]] = { hero = hero, slot = s } end
+            end
+        end
+    end
+
+    local rencana = {}
+    for _, hero in ipairs(aktif) do
+        local slots = data.equip[hero] or {}
+        local tipe = {}
+        for s = 1, SLOT do
+            local id = slots[s]
+            if ada(data, id) and data.gear[id].t ~= nil then
+                tipe[data.gear[id].t] = (tipe[data.gear[id].t] or 0) + 1
+            end
+        end
+        for s = 1, SLOT do
+            local lama = slots[s]
+            local gLama = ada(data, lama) and data.gear[lama] or nil
+            if gLama and gLama.t ~= nil then tipe[gLama.t] = math.max(0, (tipe[gLama.t] or 1) - 1) end
+            local best, gBest, nilai = nil, nil, gLama and atk(gLama) or 0
+            for id, g in pairs(data.gear) do
+                if type(g) == "table" and g.t ~= nil then
+                    local p = pemilik[id]
+                    if (not p or (p.hero == hero and p.slot == s)) and (tipe[g.t] or 0) == 0 and atk(g) > nilai then
+                        best, gBest, nilai = id, g, atk(g)
+                    end
+                end
+            end
+            if best then
+                table.insert(rencana, { hero = hero, slot = s, lama = lama, baru = best })
+                if lama then pemilik[lama] = nil end
+                pemilik[best] = { hero = hero, slot = s }
+                tipe[gBest.t] = (tipe[gBest.t] or 0) + 1
+            elseif gLama and gLama.t ~= nil then
+                tipe[gLama.t] = (tipe[gLama.t] or 0) + 1
+            end
+        end
+    end
+
+    for _, r in ipairs(rencana) do
+        if not masihOn("bestgear") then return end
+        if not r.lama or kirim("unequip", r.hero, r.slot) then
+            kirim("equip", r.hero, r.slot, r.baru)
+        end
+    end
+end
+ulang("bestgear", function() pasangGear() end)
+
+--==================================================
+-- AUTO SELL GEAR
+-- rarity <= jualSampai: dijual semua; rarity 4: simpan N per nama; 5+: disimpan
+--==================================================
+ulang("sellgear", function(c)
+    local data = GetData()
+    if not data or type(data.gear) ~= "table" or type(data.equip) ~= "table" then return end
+    local dipakai = {}
+    for _, slots in pairs(data.equip) do
+        if type(slots) == "table" then
+            for _, id in pairs(slots) do if id then dipakai[id] = true end end
+        end
+    end
+    local jual, legend = {}, {}
+    for id, g in pairs(data.gear) do
+        if type(g) == "table" then
+            local r = tonumber(g.r)
+            if r and r >= 1 and r <= math.min(c.jualSampai, 3) then
+                if not dipakai[id] then table.insert(jual, id) end
+            elseif r == 4 and g.t then
+                legend[g.t] = legend[g.t] or {}
+                table.insert(legend[g.t], id)
+            end
+        end
+    end
+    for _, ids in pairs(legend) do
+        local terpakai, bebas = 0, {}
+        for _, id in ipairs(ids) do
+            if dipakai[id] then terpakai += 1 else table.insert(bebas, id) end
+        end
+        local n = math.max(0, #ids - c.simpanLegend - terpakai)
+        for i = 1, math.min(n, #bebas) do table.insert(jual, bebas[i]) end
+    end
+    if #jual >= c.batch then
+        local batch = {}
+        for i = 1, c.batch do batch[i] = jual[i] end
+        remote("Gear"):InvokeServer("salvagemany", batch)
+        print("[SELL GEAR]", #batch)
+    end
+end)
+
+--==================================================
+-- AUTO TRADE
+--==================================================
+local sudahAsk = false
+ulang("trade", function(c)
+    local target = string.lower(c.target or "")
+    local tradeId = tonumber(c.tradeId)
+    if target == "" or not tradeId then return 10 end
+    local ada = false
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name:lower() == target then ada = true break end
+    end
+    if not ada then sudahAsk = false return end
+
+    local Trade = remote("Trade")
+    local data = GetData()
+    if not data then return end
+    local items = daftar(c.items)
+
+    if c.ask and not sudahAsk then
+        for _, nama in ipairs(items) do
+            if (tonumber(data[nama]) or 0) > 0 then
+                sudahAsk = pcall(function() Trade:InvokeServer("ask", tradeId) end)
+                break
+            end
+        end
+    end
+    if c.yes then task.spawn(pcall, function() Trade:InvokeServer("yes", tradeId) end) end
+    if c.ready then task.spawn(pcall, function() Trade:InvokeServer("ready", true) end) end
+    if c.add then
+        task.spawn(pcall, function()
+            for _, nama in ipairs(items) do
+                if not masihOn("trade") then break end
+                local n = tonumber(data[nama]) or 0
+                if n > 0 then
+                    Trade:InvokeServer("add", c.itemType, nama, n)
+                    task.wait(0.2)
+                end
+            end
+        end)
+    end
+end, function() sudahAsk = false end)
+
+--==================================================
+-- INVENTORY -> DASHBOARD
+--==================================================
+ulang("inventory", function(c)
+    local data = GetData()
+    -- data belum termuat: jangan kirim angka 0 palsu
+    if not data or data.level == nil then return 5 end
+    local items = {}
+    for _, nama in ipairs(daftar(c.items)) do items[nama] = tonumber(data[nama]) or 0 end
+    http_kirim({
+        Url = HUB .. "/inv",
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            userId = player.UserId,
+            gems = tonumber(data.gems) or 0,
+            level = tonumber(data.level) or 0,
+            items = items,
+        }),
+    })
+end)
+
+--==================================================
+-- AMBIL SETELAN DARI PANEL
+-- Sebelum setelan diterima, tidak ada script yang jalan.
+--==================================================
+task.spawn(function()
+    local tersambung
+    while true do
+        local ok, hasil = pcall(function()
+            local res = http_kirim({ Url = HUB .. "/cfg?userId=" .. player.UserId, Method = "GET" })
+            assert(res and res.StatusCode == 200, "status " .. tostring(res and res.StatusCode))
+            return HttpService:JSONDecode(res.Body)
+        end)
+        if ok and type(hasil) == "table" then
+            CFG = hasil
+            if not tersambung then print("[HUB] Setelan diterima dari panel.") end
+            tersambung = true
+        elseif tersambung ~= false then
+            warn("[HUB] Belum bisa ambil setelan:", hasil)
+            tersambung = false
+        end
+        task.wait(tersambung and CEK_SETELAN or 5)
+    end
+end)
