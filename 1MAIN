@@ -1,12 +1,7 @@
 --==================================================
--- 1MAIN : SEMUA SCRIPT DALAM SATU FILE
--- ON/OFF dan setelan diatur dari panel (tab Script).
--- Alur: panel -> hub_user.js (127.0.0.1:3001) -> script ini.
--- Taruh di autoexec executor, atau load lewat loadstring dari GitHub.
+-- 1MAIN STANDALONE (untuk test, tanpa panel / server)
+-- Langsung execute. Setelan ada di tabel CFG.
 --==================================================
-
-local HUB = "http://127.0.0.1:3001"
-local CEK_SETELAN = 10 -- detik
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -18,15 +13,26 @@ local env = (getgenv and getgenv()) or _G
 if env.HubMain then return end -- jangan jalan dobel
 env.HubMain = true
 
-local http_kirim = (syn and syn.request) or (http and http.request) or http_request or request
-if not http_kirim then
-    env.HubMain = false
-    return warn("[HUB] Executor ini tidak punya fungsi request")
-end
-
 local player = Players.LocalPlayer
 local getups = (debug and debug.getupvalues) or getupvalues
-local CFG = {} -- id script -> { on = bool, ...setelan }
+-- SETELAN TEST: ganti on = true/false di sini
+local CFG = {
+    story = { on = true, raidPower = 40000, gun2Power = 50000, gun3Power = 60000, golem1Power = 70000, golem2Power = 100000, golem3Power = 200000 },
+    tutorial = { on = false },
+    summon = { on = false, heroes = "flamemask, tempest", target = 5, minGems = 12000, maxLevel = 0, normal = true, interval = 0.5 },
+    team = { on = true, priority = "lioness, tempest, flamemask, scientist, thunder, boar", interval = 10 },
+    lioness = { on = false, target = 1, interval = 30 },
+    upgradehero = { on = false, interval = 5 },
+    awaken = { on = false, interval = 5 },
+    bestgear = { on = false, interval = 10 },
+    upgradegear = { on = false, interval = 5 },
+    sellgear = { on = false, jualSampai = 3, simpanLegend = 10, batch = 30, interval = 10 },
+    quest = { on = false, interval = 5 },
+    code = { on = false, codes = "310KCCU, 200KCCU, 150KCCU, 100KCCU, 50KCCU, 40KCCU, 60KCCU, CONTRACTQUEEN", jeda = 5, interval = 600 },
+    trade = { on = false, target = "ottoko_store", tradeId = "10020183324", itemType = "egg", items = "sc_lioness, sc_herox, sc_moonfang, sc_soulking", ask = true, yes = true, add = true, ready = true, interval = 7 },
+    low = { on = true, sbAuto = true, cutin = false, flash = false, fx = 1, nums = false, speed = 3, raidAuto = true },
+    antiafk = { on = true, interval = 120 },
+}
 
 --==================================================
 -- ALAT BERSAMA
@@ -610,48 +616,4 @@ ulang("trade", function(c)
     end
 end, function() sudahAsk = false end)
 
---==================================================
--- INVENTORY -> DASHBOARD
---==================================================
-ulang("inventory", function(c)
-    local data = GetData()
-    -- data belum termuat: jangan kirim angka 0 palsu
-    if not data or data.level == nil then return 5 end
-    local items = {}
-    for _, nama in ipairs(daftar(c.items)) do items[nama] = tonumber(data[nama]) or 0 end
-    http_kirim({
-        Url = HUB .. "/inv",
-        Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode({
-            userId = player.UserId,
-            gems = tonumber(data.gems) or 0,
-            level = tonumber(data.level) or 0,
-            items = items,
-        }),
-    })
-end)
-
---==================================================
--- AMBIL SETELAN DARI PANEL
--- Sebelum setelan diterima, tidak ada script yang jalan.
---==================================================
-task.spawn(function()
-    local tersambung
-    while true do
-        local ok, hasil = pcall(function()
-            local res = http_kirim({ Url = HUB .. "/cfg?userId=" .. player.UserId, Method = "GET" })
-            assert(res and res.StatusCode == 200, "status " .. tostring(res and res.StatusCode))
-            return HttpService:JSONDecode(res.Body)
-        end)
-        if ok and type(hasil) == "table" then
-            CFG = hasil
-            if not tersambung then print("[HUB] Setelan diterima dari panel.") end
-            tersambung = true
-        elseif tersambung ~= false then
-            warn("[HUB] Belum bisa ambil setelan:", hasil)
-            tersambung = false
-        end
-        task.wait(tersambung and CEK_SETELAN or 5)
-    end
-end)
+print("[TEST] 1MAIN standalone jalan")
