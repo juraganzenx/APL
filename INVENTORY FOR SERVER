@@ -1,17 +1,22 @@
-
 --==================================================
 -- CHECK PLAYER DATA -> DASHBOARD
--- GEMS + LEVEL + HERO BAG + STATUS
+-- GEMS + LEVEL + HERO BAG
+-- Taruh di folder autoexec executor, supaya jalan lagi setiap rejoin.
 --==================================================
 
-local URL = "http://127.0.0.1:3001/inv"
-local JEDA = 30
+local URL = "http://127.0.0.1:3001/inv" -- diterima hub_user.js di HP yang sama
+local JEDA = 30                         -- kirim tiap 30 detik
 
+-- Daftar item Bag yang ingin dicek
 local ITEMS = {
     "sc_lioness",
     "sc_herox",
     "sc_moonfang",
     "sc_soulking",
+
+    -- Tambahkan item lain di sini
+    -- "sc_tempest",
+    -- "sc_flamemask",
 }
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -21,87 +26,51 @@ local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 
 local env = (getgenv and getgenv()) or _G
-if env.HubCheckData then return end
+if env.HubCheckData then return end -- jangan jalan dobel
 env.HubCheckData = true
 
-local kirim = (syn and syn.request)
-    or (http and http.request)
-    or http_request
-    or request
-
+local kirim = (syn and syn.request) or (http and http.request) or http_request or request
 if not kirim then
     env.HubCheckData = false
-    return warn("[CHECK DATA] Executor tidak punya fungsi request")
+    return warn("[CHECK DATA] Executor ini tidak punya fungsi request")
 end
 
 local player = Players.LocalPlayer
 local UI
 
--- Ambil status dari PlayerGui
-local function GetStatus()
-    local success, result = pcall(function()
-        local label = player.PlayerGui
-            .RollBrawl.HUD.panel.Label
-
-        return tostring(label.Text)
-    end)
-
-    if success then
-        return result
-    end
-
-    return "Unknown"
-end
-
 local function CheckData()
     UI = UI or require(RS:WaitForChild("Client"):WaitForChild("UI"))
-
     local data = UI.Data()
+    -- data belum termuat: jangan kirim angka 0 palsu
     if not data or data.level == nil then return end
 
     local items = {}
-
     for _, itemName in ipairs(ITEMS) do
         items[itemName] = tonumber(data[itemName]) or 0
     end
 
-    local status = GetStatus()
-
     local res = kirim({
         Url = URL,
         Method = "POST",
-        Headers = {
-            ["Content-Type"] = "application/json"
-        },
+        Headers = { ["Content-Type"] = "application/json" },
         Body = HttpService:JSONEncode({
             userId = player.UserId,
             gems = tonumber(data.gems) or 0,
             level = tonumber(data.level) or 0,
-            status = status,
             items = items,
         }),
     })
-
     if res and res.StatusCode ~= 200 then
         warn("[CHECK DATA] Ditolak hub: " .. tostring(res.StatusCode))
     end
-
-    print(
-        "[CHECK DATA]",
-        "Gems:", data.gems,
-        "Level:", data.level,
-        "Status:", status
-    )
 end
 
 task.spawn(function()
     while true do
         local success, err = pcall(CheckData)
-
         if not success then
             warn("[CHECK DATA ERROR]", err)
         end
-
         task.wait(JEDA)
     end
 end)
