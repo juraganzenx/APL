@@ -1,30 +1,644 @@
-local function Execute(url)
-    task.spawn(function()
-        local ok, err = pcall(function()
-            loadstring(game:HttpGet(url, true))()
-        end)
+--==================================================
+-- 1MAIN : SEMUA SCRIPT DALAM SATU FILE
+-- ON/OFF dan setelan diatur dari panel (tab Script).
+-- Alur: panel -> hub_user.js (127.0.0.1:3001) -> script ini.
+-- Taruh di autoexec executor, atau load lewat loadstring dari GitHub.
+--==================================================
 
-        if not ok then
-            warn(err)
+local HUB = "http://127.0.0.1:3001"
+local CEK_SETELAN = 10 -- detik
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+
+local env = (getgenv and getgenv()) or _G
+if env.HubMain then return end -- jangan jalan dobel
+env.HubMain = true
+
+local http_kirim = (syn and syn.request) or (http and http.request) or http_request or request
+if not http_kirim then
+    env.HubMain = false
+    return warn("[HUB] Executor ini tidak punya fungsi request")
+end
+
+local player = Players.LocalPlayer
+local getups = (debug and debug.getupvalues) or getupvalues
+local CFG = {} -- id script -> { on = bool, ...setelan }
+
+--==================================================
+-- ALAT BERSAMA
+--==================================================
+local cache = {}
+local function modul(folder, nama)
+    local key = folder .. "." .. nama
+    cache[key] = cache[key] or require(RS:WaitForChild(folder):WaitForChild(nama))
+    return cache[key]
+end
+local function remote(nama)
+    return RS:WaitForChild("Remotes"):WaitForChild(nama)
+end
+
+local function GetData()
+    local UI = modul("Client", "UI")
+    if type(UI.Data) == "function" then
+        local ok, data = pcall(UI.Data)
+        if ok and type(data) == "table" then return data end
+    end
+    if getups and type(UI.OnData) == "function" then
+        local ok, values = pcall(getups, UI.OnData)
+        if ok then
+            for _, v in pairs(values) do
+                if type(v) == "table" and type(v.owned) == "table" then return v end
+            end
+        end
+    end
+    return nil
+end
+
+local function daftar(teks)
+    local hasil = {}
+    for s in string.gmatch(tostring(teks or ""), "[^,\n]+") do
+        s = s:match("^%s*(.-)%s*$")
+        if s ~= "" then table.insert(hasil, s) end
+    end
+    return hasil
+end
+
+local function nilaiHero(data, id)
+    local h = data and data.owned and data.owned[id]
+    if type(h) == "table" then return tonumber(h.value) or 0 end
+    return tonumber(h) or 0
+end
+
+local function levelHero(data, id)
+    return tonumber(data and data.lv and data.lv[id]) or 0
+end
+
+-- Jalankan fn berulang selama script-nya ON. fn boleh mengembalikan jeda (detik).
+local function ulang(id, fn, saatMati)
+    task.spawn(function()
+        local hidup = false
+        while true do
+            local c = CFG[id]
+            if c and c.on then
+                hidup = true
+                local ok, jeda = pcall(fn, c)
+                if not ok then warn("[" .. id .. "]", jeda); jeda = 5 end
+                task.wait(math.max(tonumber(jeda) or tonumber(c.interval) or 5, 0.1))
+            else
+                if hidup and saatMati then pcall(saatMati) end
+                hidup = false
+                task.wait(2)
+            end
         end
     end)
 end
 
+local function masihOn(id)
+    return CFG[id] ~= nil and CFG[id].on == true
+end
 
+--==================================================
+-- SKIP TUTORIAL (sekali per join)
+--==================================================
+local sudahTutorial = false
+ulang("tutorial", function()
+    if sudahTutorial then return 30 end
+    sudahTutorial = true
+    local Event = remote("Tutorial")
+    pcall(function() Event:InvokeServer("pull") end)
+    task.wait(5)
+    pcall(function() Event:InvokeServer("done") end)
+    return 30
+end)
 
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20awken%20hero%20yang%20di%20gunakan")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20code")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20pick%20team%20rarity%20and%20atk")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20summon%20normal%20if%20level%20under%2050")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20gear%20to%20%2B5")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20upgrade%20hero%20jadi%20%2B")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20use%20best%20atk%20gear")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/settingan%20low")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20story%201.1")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/skip%20tutorial")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20sell%20gear")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20quest")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/anti%20AFK")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20use%20liones")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20trade%20barang")
-Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/INVENTORY%20FOR%20SERVER")
+--==================================================
+-- SETTINGAN LOW (dikirim ulang hanya kalau setelannya berubah)
+--==================================================
+local terakhirLow
+ulang("low", function(c)
+    local tanda = table.concat({ tostring(c.sbAuto), tostring(c.cutin), tostring(c.flash),
+        tostring(c.fx), tostring(c.nums), tostring(c.speed), tostring(c.raidAuto) }, "|")
+    if tanda == terakhirLow then return 5 end
+    local Event = remote("Setting")
+    for _, k in ipairs({ "sbAuto", "cutin", "flash", "fx", "nums" }) do
+        Event:FireServer("opt", { k, c[k] })
+    end
+    Event:FireServer("speed", c.speed)
+    Event:FireServer("raidAuto", c.raidAuto)
+    terakhirLow = tanda
+    return 5
+end, function() terakhirLow = nil end)
+
+--==================================================
+-- ANTI AFK
+--==================================================
+ulang("antiafk", function(c)
+    task.wait(c.interval)
+    if not masihOn("antiafk") then return 1 end
+    local VirtualUser = game:GetService("VirtualUser")
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new(0, 0))
+    return 1
+end)
+
+--==================================================
+-- AUTO CLAIM QUEST & CODE
+--==================================================
+ulang("quest", function()
+    remote("Claim"):InvokeServer("all")
+end)
+
+ulang("code", function(c)
+    local Event = remote("Code")
+    for _, code in ipairs(daftar(c.codes)) do
+        if not masihOn("code") then break end
+        local ok, hasil = pcall(function() return Event:InvokeServer(code) end)
+        print("[CODE]", code, ok, type(hasil) == "table" and tostring(hasil.msg or hasil.ok) or tostring(hasil))
+        task.wait(c.jeda)
+    end
+end)
+
+--==================================================
+-- AUTO SUMMON
+--==================================================
+ulang("summon", function(c)
+    local data = GetData()
+    if not data then return 5 end
+    local level = tonumber(data.level) or 0
+    if c.maxLevel > 0 and level >= c.maxLevel then return 30 end
+    if (tonumber(data.gems) or 0) < c.minGems then return 15 end
+
+    local Roll = remote("Roll")
+    local kurang = {}
+    for _, id in ipairs(daftar(c.heroes)) do
+        if nilaiHero(data, id) < c.target then table.insert(kurang, id) end
+    end
+
+    if #kurang == 0 then
+        if not c.normal then return 15 end
+        Roll:InvokeServer(50, nil, nil, nil, "normal")
+        return c.interval
+    end
+    for _, id in ipairs(kurang) do
+        data = GetData()
+        if not masihOn("summon") or not data or (tonumber(data.gems) or 0) < c.minGems then break end
+        print("[SUMMON]", id)
+        Roll:InvokeServer(50, nil, nil, id, "normal")
+        task.wait(c.interval)
+    end
+    return c.interval
+end)
+
+--==================================================
+-- AUTO PICK TEAM
+--==================================================
+local timTerakhir
+ulang("team", function(c)
+    local data = GetData()
+    if not data or type(data.owned) ~= "table" then return end
+    local Defs = modul("Shared", "Defs")
+    local tim = {}
+
+    if levelHero(data, "lioness") >= c.lionessLevel and nilaiHero(data, "lioness") >= c.lionessValue then
+        tim = { "lioness" }
+    else
+        local ukuran = Defs.TeamSize or 4
+        local dipilih, semua = {}, {}
+        for id in pairs(data.owned) do
+            local def = Defs.Chars[id]
+            if def then
+                table.insert(semua, { id = id, rarity = tonumber(def.rarity) or 0, atk = tonumber(def.atk) or 0 })
+            end
+        end
+        table.sort(semua, function(a, b)
+            if a.rarity ~= b.rarity then return a.rarity > b.rarity end
+            if a.atk ~= b.atk then return a.atk > b.atk end
+            return tostring(a.id) < tostring(b.id)
+        end)
+        for _, id in ipairs(daftar(c.priority)) do
+            if #tim < ukuran and data.owned[id] and Defs.Chars[id] and not dipilih[id] then
+                table.insert(tim, id); dipilih[id] = true
+            end
+        end
+        for _, h in ipairs(semua) do
+            if #tim < ukuran and not dipilih[h.id] then
+                table.insert(tim, h.id); dipilih[h.id] = true
+            end
+        end
+    end
+
+    local tanda = table.concat(tim, ",")
+    if #tim > 0 and tanda ~= timTerakhir then
+        modul("Shared", "Net").Event("SetTeam"):FireServer(tim)
+        timTerakhir = tanda
+        print("[TEAM]", tanda)
+    end
+end, function() timTerakhir = nil end)
+
+--==================================================
+-- AUTO STORY -> RAID GUN -> RAID GOLEM
+--==================================================
+local story = { mode = nil }
+
+local function mulaiStory()
+    pcall(function() remote("Story"):InvokeServer("start", 100, 100) end)
+end
+
+local function cariAngka(tbl, names, dalam)
+    if type(tbl) ~= "table" or dalam > 4 then return nil end
+    for k, v in pairs(tbl) do
+        if type(v) == "number" and names[tostring(k):lower()] then return v end
+    end
+    for _, v in pairs(tbl) do
+        local r = cariAngka(v, names, dalam + 1)
+        if r ~= nil then return r end
+    end
+    return nil
+end
+
+local function golem(c)
+    if story.mode ~= "golem" then
+        story.mode = "golem"
+        pcall(function() remote("Setting"):FireServer("storyAuto", false) end)
+        print("[STORY] Pindah ke RAID GOLEM")
+    end
+    pcall(function() modul("Shared", "Net").Event("SetTeam"):FireServer({ "lioness" }) end)
+    task.wait(1)
+    local Raid = remote("Raid")
+    local hasil = Raid:InvokeServer("list", nil, nil)
+    local parties = type(hasil) == "table" and hasil.parties
+    if type(parties) ~= "table" or next(parties) == nil then
+        pcall(function() Raid:InvokeServer("start", nil, nil) end)
+        task.wait(0.5)
+        Raid:InvokeServer("create", 3, "rb_golem")
+        return c.golemInterval
+    end
+    for _, party in pairs(parties) do
+        if type(party) == "table" and party.id then
+            Raid:InvokeServer("join", party.id, nil)
+            local n = tonumber(party.n)
+            if party.n == nil or (n and n >= c.golemPlayers) then
+                Raid:InvokeServer("start", nil, nil)
+            end
+            break
+        end
+    end
+    return c.golemInterval
+end
+
+local function raid(data, c)
+    if story.mode ~= "raid" then
+        story.mode = "raid"
+        story.gems = tonumber(data.gems) or 0
+        print("[STORY] Pindah ke RAID GUN")
+        local Evolve = remote("Evolve")
+        pcall(function() Evolve:InvokeServer("tempest", "craftmedal") end)
+        task.wait(0.5)
+        pcall(function() Evolve:InvokeServer("flamemask", "craftmedal") end)
+        return 0.3
+    end
+    local gems = tonumber(data.gems) or 0
+    local naik = gems > story.gems
+    story.gems = gems
+    if naik then
+        local tier = (levelHero(data, "flamemask") >= c.tier2Level and levelHero(data, "tempest") >= c.tier2Level) and 2 or 1
+        local Raid = remote("Raid")
+        Raid:InvokeServer("back")
+        task.wait(0.3)
+        Raid:InvokeServer("create", tier, "raid_gun")
+        task.wait(5)
+        Raid:InvokeServer("start", nil, nil)
+    end
+    return 0.3
+end
+
+ulang("story", function(c)
+    local data = GetData()
+    if not data then return 5 end
+
+    if levelHero(data, "lioness") >= c.lionessLevel and nilaiHero(data, "lioness") >= c.lionessValue then
+        return golem(c)
+    end
+
+    local level = tonumber(data.level)
+    local exp = cariAngka(data, { exp = true, xp = true, experience = true }, 0)
+    if not level or level < c.minLevel then return 30 end
+
+    if levelHero(data, "flamemask") >= c.heroLevel and levelHero(data, "tempest") >= c.heroLevel then
+        return raid(data, c)
+    end
+
+    if not exp then return 30 end
+    if story.mode ~= "story" then
+        story.mode, story.level, story.exp = "story", level, exp
+        remote("Setting"):FireServer("storyAuto", true)
+        mulaiStory()
+    elseif level > story.level or exp < story.exp or exp >= story.exp + c.expStep then
+        story.level, story.exp = level, exp
+        mulaiStory()
+    end
+    return 0.3
+end, function()
+    if story.mode == "story" then remote("Setting"):FireServer("storyAuto", false) end
+    story.mode = nil
+end)
+
+--==================================================
+-- AUTO USE LIONESS
+--==================================================
+ulang("lioness", function(c)
+    local data = GetData()
+    if not data then return 5 end
+    if nilaiHero(data, "lioness") < c.target and (tonumber(data.sc_lioness) or 0) > 0 then
+        remote("Level"):InvokeServer("secret", "lioness")
+    end
+end)
+
+--==================================================
+-- AUTO UPGRADE HERO (dupe)
+--==================================================
+ulang("upgradehero", function()
+    local data = GetData()
+    if not data or type(data.dupes) ~= "table" then return end
+    local Level = remote("Level")
+    local antre = {}
+    for key, n in pairs(data.dupes) do
+        if (tonumber(n) or 0) > 0 then table.insert(antre, key) end
+    end
+    table.sort(antre)
+    for _, key in ipairs(antre) do
+        while masihOn("upgradehero") do
+            data = GetData()
+            if not data or (tonumber(data.dupes and data.dupes[key]) or 0) <= 0 then break end
+            local hasil = Level:InvokeServer("dupe", key)
+            if type(hasil) ~= "table" or hasil.ok ~= true then break end
+            print("[UPGRADE HERO]", key, hasil.stars)
+            task.wait(0.3)
+        end
+    end
+end)
+
+--==================================================
+-- AUTO AWAKEN
+--==================================================
+ulang("awaken", function()
+    local data = GetData()
+    if not data then return end
+    local Defs = modul("Shared", "Defs")
+    for key in pairs(data.owned or {}) do
+        if not masihOn("awaken") then break end
+        local char = Defs.Chars[key]
+        if char and char.rarity >= 1 and not Defs.IsSecret(key) and not (data.evo and data.evo[key] == true)
+            and Defs.AwakenReq(key) and Defs.CanAwaken(data, key) then
+            local hasil = remote("Evolve"):InvokeServer(key)
+            print("[AWAKEN]", key, type(hasil) == "table" and tostring(hasil.ok) or tostring(hasil))
+            task.wait(0.5)
+        end
+    end
+end)
+
+--==================================================
+-- AUTO UPGRADE GEAR (yang dipakai team aktif)
+--==================================================
+ulang("upgradegear", function()
+    local data = GetData()
+    if not data then return end
+    local Gear = remote("Gear")
+    local sudah = {}
+    for _, hero in ipairs(data.team or {}) do
+        local pakai = data.equip and data.equip[hero]
+        if type(pakai) == "table" then
+            for slot = 1, 20 do
+                local id = pakai[slot]
+                if not masihOn("upgradegear") then return end
+                if type(id) == "string" and id ~= "" and not sudah[id] then
+                    sudah[id] = true
+                    Gear:InvokeServer("upgrade", id)
+                    task.wait(0.5)
+                end
+            end
+        end
+    end
+end)
+
+--==================================================
+-- AUTO PASANG GEAR ATK TERBAIK
+--==================================================
+local function pasangGear()
+    local data = GetData()
+    if not data or type(data.team) ~= "table" or type(data.gear) ~= "table" or type(data.equip) ~= "table" then return end
+    local Gear = remote("Gear")
+    local SLOT = modul("Shared", "Meta").GearSlots
+    local isFunc = Gear:IsA("RemoteFunction")
+    local function kirim(...)
+        local args = { ... }
+        local ok = pcall(function()
+            if isFunc then Gear:InvokeServer(unpack(args)) else Gear:FireServer(unpack(args)) end
+        end)
+        task.wait(0.3)
+        return ok
+    end
+    local function ada(d, id) return id and id ~= "" and type(d.gear[id]) == "table" end
+    local function atk(g) return tonumber(type(g) == "table" and g.s and g.s.atk) or 0 end
+
+    local aktif, tim = {}, {}
+    for _, hero in pairs(data.team) do
+        if hero and not tim[hero] then tim[hero] = true; table.insert(aktif, hero) end
+    end
+
+    -- lepas gear dari hero yang tidak dipakai
+    for hero, slots in pairs(data.equip) do
+        if not tim[hero] and type(slots) == "table" then
+            for s = 1, SLOT do
+                if ada(data, slots[s]) then kirim("unequip", hero, s) end
+            end
+        end
+    end
+    data = GetData()
+    if not data then return end
+
+    local pemilik = {}
+    for hero, slots in pairs(data.equip) do
+        if tim[hero] and type(slots) == "table" then
+            for s = 1, SLOT do
+                if ada(data, slots[s]) then pemilik[slots[s]] = { hero = hero, slot = s } end
+            end
+        end
+    end
+
+    local rencana = {}
+    for _, hero in ipairs(aktif) do
+        local slots = data.equip[hero] or {}
+        local tipe = {}
+        for s = 1, SLOT do
+            local id = slots[s]
+            if ada(data, id) and data.gear[id].t ~= nil then
+                tipe[data.gear[id].t] = (tipe[data.gear[id].t] or 0) + 1
+            end
+        end
+        for s = 1, SLOT do
+            local lama = slots[s]
+            local gLama = ada(data, lama) and data.gear[lama] or nil
+            if gLama and gLama.t ~= nil then tipe[gLama.t] = math.max(0, (tipe[gLama.t] or 1) - 1) end
+            local best, gBest, nilai = nil, nil, gLama and atk(gLama) or 0
+            for id, g in pairs(data.gear) do
+                if type(g) == "table" and g.t ~= nil then
+                    local p = pemilik[id]
+                    if (not p or (p.hero == hero and p.slot == s)) and (tipe[g.t] or 0) == 0 and atk(g) > nilai then
+                        best, gBest, nilai = id, g, atk(g)
+                    end
+                end
+            end
+            if best then
+                table.insert(rencana, { hero = hero, slot = s, lama = lama, baru = best })
+                if lama then pemilik[lama] = nil end
+                pemilik[best] = { hero = hero, slot = s }
+                tipe[gBest.t] = (tipe[gBest.t] or 0) + 1
+            elseif gLama and gLama.t ~= nil then
+                tipe[gLama.t] = (tipe[gLama.t] or 0) + 1
+            end
+        end
+    end
+
+    for _, r in ipairs(rencana) do
+        if not masihOn("bestgear") then return end
+        if not r.lama or kirim("unequip", r.hero, r.slot) then
+            kirim("equip", r.hero, r.slot, r.baru)
+        end
+    end
+end
+ulang("bestgear", function() pasangGear() end)
+
+--==================================================
+-- AUTO SELL GEAR
+-- rarity <= jualSampai: dijual semua; rarity 4: simpan N per nama; 5+: disimpan
+--==================================================
+ulang("sellgear", function(c)
+    local data = GetData()
+    if not data or type(data.gear) ~= "table" or type(data.equip) ~= "table" then return end
+    local dipakai = {}
+    for _, slots in pairs(data.equip) do
+        if type(slots) == "table" then
+            for _, id in pairs(slots) do if id then dipakai[id] = true end end
+        end
+    end
+    local jual, legend = {}, {}
+    for id, g in pairs(data.gear) do
+        if type(g) == "table" then
+            local r = tonumber(g.r)
+            if r and r >= 1 and r <= math.min(c.jualSampai, 3) then
+                if not dipakai[id] then table.insert(jual, id) end
+            elseif r == 4 and g.t then
+                legend[g.t] = legend[g.t] or {}
+                table.insert(legend[g.t], id)
+            end
+        end
+    end
+    for _, ids in pairs(legend) do
+        local terpakai, bebas = 0, {}
+        for _, id in ipairs(ids) do
+            if dipakai[id] then terpakai += 1 else table.insert(bebas, id) end
+        end
+        local n = math.max(0, #ids - c.simpanLegend - terpakai)
+        for i = 1, math.min(n, #bebas) do table.insert(jual, bebas[i]) end
+    end
+    if #jual >= c.batch then
+        local batch = {}
+        for i = 1, c.batch do batch[i] = jual[i] end
+        remote("Gear"):InvokeServer("salvagemany", batch)
+        print("[SELL GEAR]", #batch)
+    end
+end)
+
+--==================================================
+-- AUTO TRADE
+--==================================================
+local sudahAsk = false
+ulang("trade", function(c)
+    local target = string.lower(c.target or "")
+    local tradeId = tonumber(c.tradeId)
+    if target == "" or not tradeId then return 10 end
+    local ada = false
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name:lower() == target then ada = true break end
+    end
+    if not ada then sudahAsk = false return end
+
+    local Trade = remote("Trade")
+    local data = GetData()
+    if not data then return end
+    local items = daftar(c.items)
+
+    if c.ask and not sudahAsk then
+        for _, nama in ipairs(items) do
+            if (tonumber(data[nama]) or 0) > 0 then
+                sudahAsk = pcall(function() Trade:InvokeServer("ask", tradeId) end)
+                break
+            end
+        end
+    end
+    if c.yes then task.spawn(pcall, function() Trade:InvokeServer("yes", tradeId) end) end
+    if c.ready then task.spawn(pcall, function() Trade:InvokeServer("ready", true) end) end
+    if c.add then
+        task.spawn(pcall, function()
+            for _, nama in ipairs(items) do
+                if not masihOn("trade") then break end
+                local n = tonumber(data[nama]) or 0
+                if n > 0 then
+                    Trade:InvokeServer("add", c.itemType, nama, n)
+                    task.wait(0.2)
+                end
+            end
+        end)
+    end
+end, function() sudahAsk = false end)
+
+--==================================================
+-- INVENTORY -> DASHBOARD
+--==================================================
+ulang("inventory", function(c)
+    local data = GetData()
+    -- data belum termuat: jangan kirim angka 0 palsu
+    if not data or data.level == nil then return 5 end
+    local items = {}
+    for _, nama in ipairs(daftar(c.items)) do items[nama] = tonumber(data[nama]) or 0 end
+    http_kirim({
+        Url = HUB .. "/inv",
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            userId = player.UserId,
+            gems = tonumber(data.gems) or 0,
+            level = tonumber(data.level) or 0,
+            items = items,
+        }),
+    })
+end)
+
+--==================================================
+-- AMBIL SETELAN DARI PANEL
+-- Sebelum setelan diterima, tidak ada script yang jalan.
+--==================================================
+task.spawn(function()
+    local tersambung
+    while true do
+        local ok, hasil = pcall(function()
+            local res = http_kirim({ Url = HUB .. "/cfg?userId=" .. player.UserId, Method = "GET" })
+            assert(res and res.StatusCode == 200, "status " .. tostring(res and res.StatusCode))
+            return HttpService:JSONDecode(res.Body)
+        end)
+        if ok and type(hasil) == "table" then
+            CFG = hasil
+            if not tersambung then print("[HUB] Setelan diterima dari panel.") end
+            tersambung = true
+        elseif tersambung ~= false then
+            warn("[HUB] Belum bisa ambil setelan:", hasil)
+            tersambung = false
+        end
+        task.wait(tersambung and CEK_SETELAN or 5)
+    end
+end)
