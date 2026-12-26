@@ -11,7 +11,6 @@ local function Execute(url)
 end
 
 
-
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20awken%20hero%20yang%20di%20gunakan")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20claim%20code")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20pick%20team%20rarity%20and%20atk")
@@ -30,3 +29,4 @@ Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/INVENTORY%20FOR%20SERVER")
 --Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/destroy%20GUI")
 Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20use%20pet")
+Execute("https://raw.githubusercontent.com/juraganzenx/APL/refs/heads/main/auto%20craft%20medal%20dan%20scroll%20exp")
