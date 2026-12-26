@@ -4,7 +4,7 @@ local Roll = RS.Remotes.Roll
 
 local MIN_GEMS = 12000
 local TARGET_VALUE = 5
-local DELAY = 0.5
+local DELAY = 5
 
 --==================================================
 -- GET DATA
