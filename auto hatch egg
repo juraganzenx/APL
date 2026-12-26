@@ -1,0 +1,43 @@
+--==================================================
+-- AUTO HATCH PET & BEAST
+-- CHECK EVERY 1 MINUTE
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+local Event = RS.Remotes.Pet
+
+local CHECK_DELAY = 60
+
+while true do
+    local data = UI.Data()
+
+    if data then
+        local petEggs = tonumber(data.petEggs) or 0
+        local beastEggs = tonumber(data.beastEggs) or 0
+
+        -- PET HATCH
+        if petEggs >= 10 then
+            print("[PET] Hatch 10 | Eggs:", petEggs)
+
+            local success, result = pcall(function()
+                return Event:InvokeServer("hatch", 10, nil)
+            end)
+
+            print("[PET] Result:", success, result)
+        end
+
+        -- BEAST HATCH
+        if beastEggs >= 2 then
+            print("[BEAST] Hatch 2 | Eggs:", beastEggs)
+
+            local success, result = pcall(function()
+                return Event:InvokeServer("beast", 2, nil)
+            end)
+
+            print("[BEAST] Result:", success, result)
+        end
+    end
+
+    task.wait(CHECK_DELAY)
+end
