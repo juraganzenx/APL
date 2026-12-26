@@ -77,7 +77,7 @@ local function NormalSummon()
 
     local ok, result = pcall(function()
         return Roll:InvokeServer(
-            50,
+            500,
             nil,
             nil,
             nil,
