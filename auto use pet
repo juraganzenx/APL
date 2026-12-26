@@ -1,7 +1,10 @@
+
 --==================================================
 -- AUTO PET MANAGER
 -- MAX BACKPACK: 20
--- AUTO SELL LOWEST ATK
+-- PRIORITY SELL:
+-- 1. PET WITHOUT ATK
+-- 2. PET WITH LOWEST ATK
 -- AUTO EQUIP HIGHEST ATK
 -- LOOP: 60 SECONDS
 --==================================================
@@ -24,7 +27,22 @@ local function GetPetBag()
 end
 
 --==================================================
+-- COUNT PET
+--==================================================
+
+local function CountPets(petBag)
+    local count = 0
+
+    for _ in pairs(petBag) do
+        count += 1
+    end
+
+    return count
+end
+
+--==================================================
 -- FIND LOWEST ATK
+-- PET WITHOUT ATK HAS PRIORITY
 --==================================================
 
 local function FindLowestPet(petBag)
@@ -32,15 +50,22 @@ local function FindLowestPet(petBag)
     local lowestAtk = math.huge
 
     for petId, petData in pairs(petBag) do
+        local atk = nil
+
         if type(petData) == "table"
         and type(petData.s) == "table" then
+            atk = tonumber(petData.s.atk)
+        end
 
-            local atk = tonumber(petData.s.atk)
+        -- Prioritas pet tanpa ATK
+        if not atk then
+            return petId, nil
+        end
 
-            if atk and atk < lowestAtk then
-                lowestAtk = atk
-                lowestId = petId
-            end
+        -- Cari ATK terendah
+        if atk < lowestAtk then
+            lowestAtk = atk
+            lowestId = petId
         end
     end
 
@@ -85,18 +110,13 @@ while true do
             return
         end
 
-        -- COUNT PET
-        local count = 0
-
-        for _ in pairs(petBag) do
-            count += 1
-        end
+        local count = CountPets(petBag)
 
         print("========== PET MANAGER ==========")
         print("Pet Count:", count)
 
         --==================================================
-        -- SELL LOWEST ATK UNTIL MAX 20
+        -- SELL UNTIL MAX 20
         --==================================================
 
         while count > MAX_PET do
@@ -104,12 +124,17 @@ while true do
             local lowestId, lowestAtk = FindLowestPet(petBag)
 
             if not lowestId then
-                warn("Tidak menemukan pet dengan ATK valid")
+                warn("Tidak menemukan pet untuk dijual")
                 break
             end
 
             print("SELL PET:", lowestId)
-            print("LOWEST ATK:", lowestAtk)
+
+            if lowestAtk == nil then
+                print("REASON: PET WITHOUT ATK")
+            else
+                print("LOWEST ATK:", lowestAtk)
+            end
 
             local result = PetRemote:InvokeServer(
                 "sell",
@@ -125,14 +150,11 @@ while true do
             petBag = GetPetBag()
 
             if type(petBag) ~= "table" then
+                warn("PetBag tidak ditemukan setelah sell")
                 break
             end
 
-            local newCount = 0
-
-            for _ in pairs(petBag) do
-                newCount += 1
-            end
+            local newCount = CountPets(petBag)
 
             if newCount >= count then
                 warn("Jumlah pet tidak berkurang, hentikan sell")
@@ -151,6 +173,7 @@ while true do
         petBag = GetPetBag()
 
         if type(petBag) == "table" then
+
             local bestId, bestAtk = FindHighestPet(petBag)
 
             if bestId then
@@ -165,6 +188,8 @@ while true do
                 )
 
                 print("Equip Result:", result)
+            else
+                warn("Tidak ada pet dengan ATK valid untuk equip")
             end
         end
 
