@@ -1,0 +1,96 @@
+--==================================================
+-- AUTO CRAFT MEDAL + LEVEL SCROLL
+-- STANDALONE
+-- CHECK INTERVAL: 60 DETIK
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+
+local Remotes = RS:WaitForChild("Remotes")
+local Evolve = Remotes:WaitForChild("Evolve")
+local Level = Remotes:WaitForChild("Level")
+
+local HEROES = {
+    "tempest",
+    "flamemask"
+}
+
+local CHECK_INTERVAL = 60
+local CRAFT_LEVEL = 60
+local SCROLL_LEVEL = 80
+
+local crafted = {}
+local scrollUsed = {}
+
+local function checkHeroes()
+    local data = UI.Data()
+
+    if not data or not data.lv then
+        warn("[Auto] Data belum tersedia")
+        return
+    end
+
+    for _, hero in ipairs(HEROES) do
+        local level = data.lv[hero] or 0
+
+        --========================================
+        -- CRAFT MEDAL (TEPAT LEVEL 60)
+        --========================================
+
+        if level == CRAFT_LEVEL and not crafted[hero] then
+            print("[Craft Medal] Crafting:", hero)
+
+            local success, result = pcall(function()
+                return Evolve:InvokeServer(hero, "craftmedal")
+            end)
+
+            if success then
+                crafted[hero] = true
+                print("[Craft Medal] Remote dipanggil:", hero)
+            else
+                warn("[Craft Medal] Gagal:", hero, result)
+            end
+        end
+
+        --========================================
+        -- LEVEL SCROLL (DI BAWAH LEVEL 80)
+        --========================================
+
+        if level < SCROLL_LEVEL and not scrollUsed[hero] then
+            print("[Level Scroll] Processing:", hero)
+
+            local success, result = pcall(function()
+                return Level:InvokeServer(
+                    "scroll",
+                    hero,
+                    "m",
+                    10
+                )
+            end)
+
+            if success then
+                scrollUsed[hero] = true
+                print("[Level Scroll] Remote dipanggil:", hero)
+            else
+                warn("[Level Scroll] Gagal:", hero, result)
+            end
+        end
+
+        print("[Status]", hero, "| Level:", level)
+    end
+end
+
+--============================================
+-- MAIN LOOP
+--============================================
+
+while true do
+    local success, err = pcall(checkHeroes)
+
+    if not success then
+        warn("[Auto] Error:", err)
+    end
+
+    task.wait(CHECK_INTERVAL)
+end
