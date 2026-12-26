@@ -77,11 +77,11 @@ local function NormalSummon()
 
     local ok, result = pcall(function()
         return Roll:InvokeServer(
-            500,
+            50,
             nil,
             nil,
             nil,
-            "normal"
+            "normallllllllllll"  --INI HARUSNYA NORMAL
         )
     end)
 
