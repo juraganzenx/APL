@@ -1,0 +1,87 @@
+--==================================================
+-- AUTO CREST TEAM
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+
+local Event = RS.Remotes.Crest
+
+local TARGET_CRESTS = {
+    crest_drums = true,
+    crest_twin = true,
+    crest_moon = true,
+    crest_void = true,
+    crest_celestial = true
+}
+
+local CHECK_DELAY = 0.3
+
+--==================================================
+-- CHECK CREST
+--==================================================
+
+local function HasTargetCrest(hero, crests)
+    local crest = crests[hero]
+
+    return TARGET_CRESTS[crest] == true
+end
+
+--==================================================
+-- MAIN LOOP
+--==================================================
+
+while true do
+    local data = UI.Data()
+
+    if not data or type(data.team) ~= "table" then
+        warn("Team data tidak ditemukan")
+        task.wait(CHECK_DELAY)
+        continue
+    end
+
+    local team = data.team
+    local crests = data.crests or {}
+
+    local allComplete = true
+
+    for _, hero in pairs(team) do
+        if type(hero) == "string" and hero ~= "" then
+
+            if HasTargetCrest(hero, crests) then
+                print(hero, "SUDAH:", crests[hero])
+
+            else
+                allComplete = false
+
+                print(hero, "BELUM PUNYA CREST TARGET")
+
+                -- AUTO CREST
+                Event:InvokeServer(
+                    "auto",
+                    {
+                        hero,
+                        4
+                    }
+                )
+
+                task.wait(0.2)
+
+                -- REPLACE
+                Event:InvokeServer(
+                    "replace",
+                    nil
+                )
+
+                task.wait(0.2)
+            end
+        end
+    end
+
+    if allComplete then
+        print("========== SEMUA CREST SELESAI ==========")
+        break
+    end
+
+    task.wait(CHECK_DELAY)
+end
