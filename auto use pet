@@ -1,0 +1,61 @@
+--==================================================
+-- AUTO EQUIP PET - HIGHEST ATK
+-- LOOP EVERY 60 SECONDS
+--==================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local UI = require(RS.Client.UI)
+
+local PetRemote = RS.Remotes.Pet
+
+local INTERVAL = 60
+
+while task.wait(INTERVAL) do
+    local success, err = pcall(function()
+        local data = UI.Data()
+        local petBag = data.petBag
+
+        if type(petBag) ~= "table" then
+            warn("PetBag tidak ditemukan")
+            return
+        end
+
+        local bestPetId = nil
+        local bestAtk = -math.huge
+
+        for petId, petData in pairs(petBag) do
+            if type(petData) == "table" then
+                local stats = petData.s
+
+                if type(stats) == "table" then
+                    local atk = tonumber(stats.atk)
+
+                    if atk and atk > bestAtk then
+                        bestAtk = atk
+                        bestPetId = petId
+                    end
+                end
+            end
+        end
+
+        if bestPetId then
+            print("========== BEST PET ==========")
+            print("Pet ID:", bestPetId)
+            print("ATK:", bestAtk)
+
+            local result = PetRemote:InvokeServer(
+                "equip",
+                bestPetId,
+                nil
+            )
+
+            print("Equip Result:", result)
+        else
+            warn("Tidak ada pet dengan ATK valid")
+        end
+    end)
+
+    if not success then
+        warn("Auto Equip Error:", err)
+    end
+end
