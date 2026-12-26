@@ -1,216 +1,121 @@
-
 --==================================================
--- TRADE AUTO SYSTEM
--- AUTO ASK + YES + READY + ADD ITEMS
+-- TRADE HUB (satu script untuk pemberi & penampung)
+-- Peran dan pasangan diatur dari panel menu Trade
 --==================================================
+local URL = "http://127.0.0.1:3001/trade"
+local JEDA = 3
 
-local CONFIG = {
-    Interval = 7,
-    ItemDelay = 0.2,
-
-    AutoAsk = true,
-    AutoYes = true,
-    AutoReady = true,
-    AutoAddItems = true,
-
-    TargetUsername = "ottoko_store",
-    TradeID = 10020183324,
-
-    ItemType = "egg",
-
-    Items = {
-        "sc_lioness",
-        "sc_herox",
-        "sc_moonfang",
-        "sc_soulking"
-    }
-}
-
---==================================================
--- SERVICES
---==================================================
+if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 
-local UI = require(RS.Client.UI)
-local Trade = RS.Remotes.Trade
+local env = (getgenv and getgenv()) or _G
+if env.HubTrade then return end
+env.HubTrade = true
 
---==================================================
--- STATE
---==================================================
-
-local targetPresent = false
-local askSent = false
-
-local function IsTarget(player)
-    return player.Name:lower() == CONFIG.TargetUsername:lower()
+local kirim = (syn and syn.request) or (http and http.request) or http_request or request
+if not kirim then
+    env.HubTrade = false
+    return warn("[TRADE] Executor tidak punya fungsi request")
 end
 
-local function CheckTarget()
-    for _, player in ipairs(Players:GetPlayers()) do
-        if IsTarget(player) then
-            return true
-        end
-    end
+local player = Players.LocalPlayer
+local UI = require(RS:WaitForChild("Client"):WaitForChild("UI"))
+local Trade = RS:WaitForChild("Remotes"):WaitForChild("Trade")
 
-    return false
+local perintah = nil
+
+local function Panggil(...)
+    local ok, hasil = pcall(Trade.InvokeServer, Trade, ...)
+    if not ok then warn("[TRADE]", hasil) end
+    return ok
 end
 
---==================================================
--- CHECK BAG
---==================================================
-
-local function GetAvailableItems()
+local function Stok(items)
     local data = UI.Data()
-    local available = {}
+    if not data or data.level == nil then return nil end
+    local t = {}
+    for _, nama in ipairs(items) do
+        t[nama] = tonumber(data[nama]) or 0
+    end
+    return t
+end
 
-    for _, itemName in ipairs(CONFIG.Items) do
-        local jumlah = tonumber(data[itemName]) or 0
+-- Lapor JobId + isi bag, sekaligus ambil perintah terbaru
+local function Sinkron()
+    local stok = perintah and Stok(perintah.items) or nil
+    local res = kirim({
+        Url = URL,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            userId = player.UserId,
+            placeId = game.PlaceId,
+            jobId = game.JobId,
+            stok = stok,
+        }),
+    })
+    if res and res.StatusCode == 200 then
+        local d = HttpService:JSONDecode(res.Body)
+        perintah = d.role and d or nil
+    else
+        perintah = nil
+    end
+end
 
-        if jumlah > 0 then
-            table.insert(available, {
-                name = itemName,
-                amount = jumlah
-            })
+local function PasanganAda(id)
+    return Players:GetPlayerByUserId(id) ~= nil
+end
+
+-- PEMBERI: ask -> tunggu diterima -> add -> ready (selalu berurutan)
+local function Pemberi(p)
+    local stok = Stok(p.items)
+    if not stok then return end
+
+    local ada = false
+    for _, jumlah in pairs(stok) do
+        if jumlah > 0 then ada = true end
+    end
+    if not ada then return end
+
+    Panggil("ask", p.peerId)
+    task.wait(6)
+
+    for _, nama in ipairs(p.items) do
+        if not PasanganAda(p.peerId) then return end
+        if stok[nama] > 0 then
+            Panggil("add", p.itemType, nama, stok[nama])
+            task.wait(0.3)
         end
     end
 
-    return available
+    task.wait(2)
+    Panggil("ready", true)
+    task.wait(10)
 end
 
---==================================================
--- AUTO ASK
---==================================================
-
-local function SendAsk()
-    if not CONFIG.AutoAsk or askSent then
-        return
-    end
-
-    local ok, available = pcall(GetAvailableItems)
-
-    if not ok then
-        warn("[AUTO ASK] Gagal membaca Bag")
-        return
-    end
-
-    if #available == 0 then
-        print("[AUTO ASK] Bag kosong, menunggu item...")
-        return
-    end
-
-    local success, result = pcall(function()
-        return Trade:InvokeServer("ask", CONFIG.TradeID)
-    end)
-
-    if success then
-        askSent = true
-        print("[AUTO ASK] Request dikirim.")
-    else
-        warn("[AUTO ASK] Error:", result)
-    end
+-- PENAMPUNG: hanya menerima request dari pasangannya
+local function Penampung(p)
+    Panggil("yes", p.peerId)
+    task.wait(1)
+    Panggil("ready", true)
 end
 
---==================================================
--- PLAYER JOIN / LEAVE
---==================================================
-
-local function OnPlayerAdded(player)
-    if IsTarget(player) then
-        targetPresent = true
-        askSent = false
-
-        print("[TARGET] Ottoko masuk!")
+task.spawn(function()
+    while true do
+        local ok, err = pcall(Sinkron)
+        if not ok then perintah = nil warn("[TRADE]", err) end
+        task.wait(JEDA)
     end
-end
-
-local function OnPlayerRemoving(player)
-    if IsTarget(player) then
-        targetPresent = false
-        askSent = false
-
-        print("[TARGET] Ottoko keluar.")
-    end
-end
-
-Players.PlayerAdded:Connect(OnPlayerAdded)
-Players.PlayerRemoving:Connect(OnPlayerRemoving)
-
--- Cek jika sudah ada
-targetPresent = CheckTarget()
-
---==================================================
--- MAIN LOOP
---==================================================
+end)
 
 while true do
-
-    -- Update target status
-    local found = CheckTarget()
-
-    if found ~= targetPresent then
-        targetPresent = found
-
-        if not found then
-            askSent = false
-            print("[TARGET] Ottoko tidak ada.")
-        else
-            askSent = false
-            print("[TARGET] Ottoko terdeteksi.")
-        end
+    local p = perintah
+    if p and p.peerId and PasanganAda(p.peerId) then
+        local ok, err = pcall(p.role == "pemberi" and Pemberi or Penampung, p)
+        if not ok then warn("[TRADE]", err) end
     end
-
-    if targetPresent then
-
-        -- AUTO ASK
-        if CONFIG.AutoAsk and not askSent then
-            SendAsk()
-        end
-
-        -- AUTO YES (HANYA SAAT OTTOKO ADA)
-        if CONFIG.AutoYes then
-            task.spawn(function()
-                pcall(function()
-                    Trade:InvokeServer("yes", CONFIG.TradeID)
-                end)
-            end)
-        end
-
-        -- AUTO READY
-        if CONFIG.AutoReady then
-            task.spawn(function()
-                pcall(function()
-                    Trade:InvokeServer("ready", true)
-                end)
-            end)
-        end
-
-        -- AUTO ADD ITEMS SATU PER SATU
-        if CONFIG.AutoAddItems then
-            task.spawn(function()
-                pcall(function()
-                    local data = UI.Data()
-
-                    for _, itemName in ipairs(CONFIG.Items) do
-                        local jumlah = tonumber(data[itemName]) or 0
-
-                        if jumlah > 0 then
-                            Trade:InvokeServer(
-                                "add",
-                                CONFIG.ItemType,
-                                itemName,
-                                jumlah
-                            )
-
-                            print("[TRADE] " .. itemName .. ": " .. jumlah)
-                            task.wait(CONFIG.ItemDelay)
-                        end
-                    end
-                end)
-            end)
-        end
-    end
-
-    task.wait(CONFIG.Interval)
+    task.wait(JEDA)
 end
