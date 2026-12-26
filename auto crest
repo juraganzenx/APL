@@ -1,5 +1,6 @@
 --==================================================
 -- AUTO CREST TEAM
+-- REQUIRE LIONESS IN TEAM
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -23,8 +24,21 @@ local CHECK_DELAY = 0.3
 
 local function HasTargetCrest(hero, crests)
     local crest = crests[hero]
-
     return TARGET_CRESTS[crest] == true
+end
+
+--==================================================
+-- CHECK LIONESS
+--==================================================
+
+local function HasLioness(team)
+    for _, hero in pairs(team) do
+        if hero == "lioness" then
+            return true
+        end
+    end
+
+    return false
 end
 
 --==================================================
@@ -42,6 +56,14 @@ while true do
 
     local team = data.team
     local crests = data.crests or {}
+
+    -- REQUIRE LIONESS
+    if not HasLioness(team) then
+        task.wait(CHECK_DELAY)
+        continue
+    end
+
+    print("LIONESS TERDETEKSI - AUTO CREST AKTIF")
 
     local allComplete = true
 
