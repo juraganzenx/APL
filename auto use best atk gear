@@ -1,6 +1,7 @@
 
 --==================================================
--- AUTO EQUIP OPTIMIZER V5 LITEaa
+-- AUTO EQUIP OPTIMIZER V6
+-- BEST RARITY + BEST ATK
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -51,6 +52,25 @@ local function GetATK(gear)
         and gear.s
         and gear.s.atk
     ) or 0
+end
+
+local function GetRarity(gear)
+    return tonumber(gear.r) or 0
+end
+
+local function BetterGear(a, b)
+    if not b then
+        return true
+    end
+
+    local rarityA = GetRarity(a)
+    local rarityB = GetRarity(b)
+
+    if rarityA ~= rarityB then
+        return rarityA > rarityB
+    end
+
+    return GetATK(a) > GetATK(b)
 end
 
 local function ValidGear(data, id)
@@ -159,6 +179,7 @@ local function Optimize()
 
             if ValidGear(data, id) then
                 local gear = data.gear[id]
+
                 if gear.t ~= nil then
                     usedTypes[gear.t] =
                         (usedTypes[gear.t] or 0) + 1
@@ -169,25 +190,21 @@ local function Optimize()
         -- CHECK EACH SLOT
         for slot = 1, SLOT_COUNT do
             local currentId = slots[slot]
+
             local currentGear = ValidGear(data, currentId)
                 and data.gear[currentId]
                 or nil
 
-            local currentATK = currentGear
-                and GetATK(currentGear)
-                or 0
-
-            -- RELEASE CURRENT TYPE TEMPORARILY
+            -- RELEASE CURRENT TYPE
             if currentGear and currentGear.t ~= nil then
                 usedTypes[currentGear.t] =
                     math.max(0, (usedTypes[currentGear.t] or 1) - 1)
             end
 
             local bestId
-            local bestGear
-            local bestATK = currentATK
+            local bestGear = currentGear
 
-            -- FIND STRONGEST AVAILABLE GEAR
+            -- FIND BEST AVAILABLE GEAR
             for gearId, gear in pairs(data.gear) do
                 if type(gear) == "table" and gear.t ~= nil then
                     local owner = gearOwner[gearId]
@@ -202,15 +219,12 @@ local function Optimize()
                     local typeAvailable =
                         (usedTypes[gear.t] or 0) == 0
 
-                    local atk = GetATK(gear)
-
                     if available
                         and typeAvailable
-                        and atk > bestATK then
+                        and BetterGear(gear, bestGear) then
 
                         bestId = gearId
                         bestGear = gear
-                        bestATK = atk
                     end
                 end
             end
@@ -279,7 +293,7 @@ local function Optimize()
                 and updated.equip[plan.hero][plan.slot]
 
             if actual ~= plan.newId then
-                -- No action; next optimization cycle can retry.
+                -- Retry next cycle
             end
         end
     end
