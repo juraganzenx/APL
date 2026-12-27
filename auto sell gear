@@ -14,7 +14,7 @@ local GearRemote = RS.Remotes.Gear
 
 local CHECK_DELAY = 10
 local LEGENDARY_KEEP = 10
-local BATCH_SIZE = 30
+local BATCH_SIZE = 20
 
 local running = true
 
