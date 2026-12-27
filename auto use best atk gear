@@ -1,38 +1,46 @@
-
 --==================================================
--- AUTO BUY + EQUIP STAFF & MAW V2
+-- AUTO CLAIM + AUTO BUY + AUTO EQUIP
 --
 -- TARGET:
 -- 1. eq_gl_staff
 -- 2. eq_rd_maw
 --
--- AUTO CALCULATE REQUIRED QTY
--- BUY PRICE: RECENT
--- EQUIP: ALL ACTIVE HEROES
+-- EVERY ACTIVE HERO USES BOTH GEARS
+-- PRICE SOURCE: RECENT
+-- AUTO CLAIM: CLOSED OFFERS
 -- LOOP: 10 SECONDS
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
-local Meta = require(RS.Shared.Meta)
 local UI = require(RS.Client.UI)
+local Meta = require(RS.Shared.Meta)
+
 local Remotes = RS.Remotes
 
 local Guide = Remotes["Exchange/Guide"]
 local Place = Remotes["Exchange/Place"]
+local Collect = Remotes["Exchange/Collect"]
 local GearRemote = Remotes.Gear
 
-local SLOT_COUNT = Meta.GearSlots
+--==================================================
+-- SETTINGS
+--==================================================
 
 local LOOP_DELAY = 10
-local DELAY = 0.3
-local BUY_WAIT = 20
+local CHECK_DELAY = 0.5
+local BUY_WAIT_TIME = 15
 
-local TARGETS = {
+local DEFAULT_SLOT_CAP = 3
+
+local TARGET_GEARS = {
     "eq_gl_staff",
     "eq_rd_maw"
 }
 
 local busy = false
+local claimed = {}
+
+local SLOT_COUNT = Meta.GearSlots
 
 --==================================================
 -- GET DATA
@@ -51,87 +59,22 @@ local function GetData()
 end
 
 --==================================================
--- HELPERS
+-- REMOTE HELPERS
 --==================================================
 
-local function IsTarget(gear)
-    if type(gear) ~= "table" then
-        return false
-    end
+local function InvokeRemote(remote, ...)
+    local args = {...}
 
-    for _, target in ipairs(TARGETS) do
-        if gear.t == target then
-            return true
-        end
-    end
-
-    return false
-end
-
-local function GetATK(gear)
-    return tonumber(
-        gear and gear.s and gear.s.atk
-    ) or 0
-end
-
-local function GetRarity(gear)
-    return tonumber(gear and gear.r) or 0
-end
-
-local function ValidGear(data, id)
-    return id ~= nil
-        and id ~= false
-        and id ~= ""
-        and type(data.gear[id]) == "table"
-end
-
-local function Remote(action, hero, slot, gearId)
     local ok, result = pcall(function()
-
-        if GearRemote:IsA("RemoteFunction") then
-
-            if action == "unequip" then
-                return GearRemote:InvokeServer(
-                    action,
-                    hero,
-                    slot
-                )
-            end
-
-            return GearRemote:InvokeServer(
-                action,
-                hero,
-                slot,
-                gearId
-            )
-
-        else
-
-            if action == "unequip" then
-                GearRemote:FireServer(
-                    action,
-                    hero,
-                    slot
-                )
-            else
-                GearRemote:FireServer(
-                    action,
-                    hero,
-                    slot,
-                    gearId
-                )
-            end
-
-            return true
-        end
+        return remote:InvokeServer(table.unpack(args))
     end)
 
     if not ok then
         warn("[REMOTE ERROR]", result)
-        return false
+        return false, result
     end
 
-    return result ~= false
+    return true, result
 end
 
 --==================================================
@@ -142,10 +85,14 @@ local function GetActiveTeam(data)
     local team = {}
     local teamSet = {}
 
-    for _, hero in pairs(data.team or {}) do
-        if hero and not teamSet[hero] then
-            teamSet[hero] = true
+    if type(data.team) ~= "table" then
+        return team, teamSet
+    end
+
+    for _, hero in ipairs(data.team) do
+        if type(hero) == "string" and not teamSet[hero] then
             table.insert(team, hero)
+            teamSet[hero] = true
         end
     end
 
@@ -153,16 +100,52 @@ local function GetActiveTeam(data)
 end
 
 --==================================================
--- COUNT OWNED GEAR
+-- GEAR INFORMATION
 --==================================================
 
-local function CountGear(data, target)
+local function GetGearType(gearId, data)
+    local gear = data.gear and data.gear[gearId]
+
+    if type(gear) == "table" then
+        return gear.t
+    end
+
+    return nil
+end
+
+local function GetRarity(gear)
+    if type(gear) ~= "table" then
+        return 0
+    end
+
+    return tonumber(gear.r) or 0
+end
+
+local function GetAttack(gear)
+    if type(gear) ~= "table" then
+        return 0
+    end
+
+    if type(gear.s) == "table" then
+        return tonumber(gear.s.atk) or 0
+    end
+
+    return 0
+end
+
+--==================================================
+-- COUNT GEAR INVENTORY
+--==================================================
+
+local function CountGear(data, gearType)
     local count = 0
 
-    for _, gear in pairs(data.gear or {}) do
-        if type(gear) == "table"
-            and gear.t == target then
+    if type(data.gear) ~= "table" then
+        return 0
+    end
 
+    for _, gear in pairs(data.gear) do
+        if type(gear) == "table" and gear.t == gearType then
             count += 1
         end
     end
@@ -171,101 +154,66 @@ local function CountGear(data, target)
 end
 
 --==================================================
--- CHECK EQUIPPED
+-- AUTO CLAIM CLOSED OFFERS
+-- SAME METHOD AS YOUR AUTO MARKET SCRIPT
 --==================================================
 
-local function HasTarget(data, hero, target)
-    local slots = data.equip[hero] or {}
+local function AutoClaim(exchange)
+    if type(exchange) ~= "table"
+        or type(exchange.Offers) ~= "table" then
+        return
+    end
 
-    for slot = 1, SLOT_COUNT do
-        local id = slots[slot]
+    for _, offer in pairs(exchange.Offers) do
+        if type(offer) == "table"
+            and offer.Status == "closed"
+            and offer.OfferId
+            and not claimed[offer.OfferId] then
 
-        if ValidGear(data, id) then
-            if data.gear[id].t == target then
-                return true
+            print("[CLAIM]", offer.OfferId)
+
+            local ok, result = pcall(function()
+                return Collect:InvokeServer(offer.OfferId)
+            end)
+
+            if ok and result ~= false then
+                claimed[offer.OfferId] = true
+
+                print("[CLAIM SUCCESS]", offer.OfferId, result)
+            else
+                warn("[CLAIM FAILED]", offer.OfferId, result)
             end
+
+            task.wait(CHECK_DELAY)
         end
     end
-
-    return false
-end
-
---==================================================
--- COUNT HEROES NEEDING GEAR
---==================================================
-
-local function GetRequiredGear(data, activeTeam, target)
-    local needed = 0
-
-    for _, hero in ipairs(activeTeam) do
-        if not HasTarget(data, hero, target) then
-            needed += 1
-        end
-    end
-
-    return needed
-end
-
---==================================================
--- COUNT AVAILABLE (UNEQUIPPED) GEAR
---==================================================
-
-local function CountAvailableGear(data, target)
-    local used = {}
-
-    for _, slots in pairs(data.equip or {}) do
-        if type(slots) == "table" then
-            for slot = 1, SLOT_COUNT do
-                local id = slots[slot]
-
-                if ValidGear(data, id) then
-                    used[id] = true
-                end
-            end
-        end
-    end
-
-    local count = 0
-
-    for gearId, gear in pairs(data.gear or {}) do
-        if type(gear) == "table"
-            and gear.t == target
-            and not used[gearId] then
-
-            count += 1
-        end
-    end
-
-    return count
 end
 
 --==================================================
 -- GET RECENT PRICE
 --==================================================
 
-local function GetRecentPrice(target)
+local function GetRecentPrice(gearType)
+    local itemKey = "gear:" .. gearType
+
     local ok, success, prices = pcall(function()
-        return Guide:InvokeServer(
-            "gear:" .. target,
-            0,
-            0
-        )
+        return Guide:InvokeServer(itemKey, 0, 0)
     end)
 
     if not ok then
-        warn("[GUIDE ERROR]", success)
+        warn("[GUIDE ERROR]", gearType, success)
         return nil
     end
 
     if success ~= true or type(prices) ~= "table" then
-        warn("[GUIDE FAILED]", target)
+        warn("[INVALID GUIDE]", gearType)
         return nil
     end
 
-    local price = tonumber(prices.Recent)
+    local price = prices.Recent
 
-    if not price or price <= 0 then
-        warn("[INVALID RECENT]", target)
+    if type(price) ~= "number" or price <= 0 then
+        warn("[INVALID RECENT PRICE]", gearType, price)
         return nil
     end
 
@@ -276,134 +224,212 @@ end
 -- BUY GEAR
 --==================================================
 
-local function BuyGear(target, qty)
-    if qty <= 0 then
+local function BuyGear(gearType, quantity)
+    if quantity <= 0 then
         return true
     end
 
-    local data = GetData()
-
-    if not data then
-        return false
-    end
-
-    local before = CountGear(data, target)
-
-    local price = GetRecentPrice(target)
+    local price = GetRecentPrice(gearType)
 
     if not price then
         return false
     end
 
-    print("\n========== BUY GEAR ==========")
-    print("[ITEM]", target)
-    print("[PRICE]", price)
-    print("[QTY]", qty)
+    local itemKey = "gear:" .. gearType
+
+    print("--------------------------------")
+    print("[BUY]", gearType)
+    print("[QUANTITY]", quantity)
+    print("[RECENT PRICE]", price)
 
     local ok, result = pcall(function()
         return Place:InvokeServer({
-            ItemKey = "gear:" .. target,
+            ItemKey = itemKey,
             Side = "buy",
             Price = price,
-            Qty = qty,
+            Qty = quantity,
             MinGrade = 0,
             MinLevel = 0
         })
     end)
 
     if not ok then
-        warn("[BUY ERROR]", result)
+        warn("[BUY ERROR]", gearType, result)
         return false
     end
 
-    print("[BUY RESPONSE]", result)
+    print("[BUY RESPONSE]", gearType, result)
 
-    if result ~= true then
-        warn("[BUY FAILED]", target)
+    if result == false then
+        warn("[BUY FAILED]", gearType)
         return false
     end
 
-    -- WAIT FOR INVENTORY UPDATE
-    local start = os.clock()
+    -- Wait for inventory to update
+    local startTime = os.clock()
 
-    while os.clock() - start < BUY_WAIT do
+    while os.clock() - startTime < BUY_WAIT_TIME do
         task.wait(1)
 
-        data = GetData()
+        local data = GetData()
 
         if data then
-            local current = CountGear(data, target)
+            local current = CountGear(data, gearType)
 
-            print(
-                "[WAIT INVENTORY]",
-                current,
-                "/",
-                before + qty
-            )
+            print("[BUY CHECK]", gearType, current)
 
-            if current >= before + qty then
-                print("[BUY CONFIRMED]", target, qty)
+            if current >= quantity then
+                print("[BUY INVENTORY UPDATED]", gearType)
                 return true
             end
         end
     end
 
-    warn("[BUY TIMEOUT]", target)
+    print("[BUY WAIT FINISHED]", gearType)
 
-    return false
+    return true
 end
 
 --==================================================
--- CLEANUP TARGET GEAR
--- RELEASE FROM INACTIVE HEROES
--- REMOVE DUPLICATE TARGET TYPE
+-- CHECK AND BUY MISSING GEARS
 --==================================================
 
-local function Cleanup(data, teamSet)
+local function AutoBuy(data, team)
+    local required = #team
 
-    for hero, slots in pairs(data.equip or {}) do
+    if required <= 0 then
+        return
+    end
+
+    print("\n========== AUTO BUY ==========")
+    print("[ACTIVE HEROES]", required)
+
+    for _, gearType in ipairs(TARGET_GEARS) do
+        local owned = CountGear(data, gearType)
+        local missing = math.max(0, required - owned)
+
+        print("[GEAR]", gearType)
+        print("[OWNED]", owned)
+        print("[REQUIRED]", required)
+        print("[MISSING]", missing)
+
+        if missing > 0 then
+            BuyGear(gearType, missing)
+            task.wait(1)
+
+            data = GetData() or data
+        else
+            print("[SKIP BUY] Sufficient inventory:", gearType)
+        end
+    end
+end
+
+--==================================================
+-- GET EQUIPPED GEAR ID
+--==================================================
+
+local function GetEquippedGearId(data, hero, slot)
+    if type(data.equip) ~= "table"
+        or type(data.equip[hero]) ~= "table" then
+        return nil
+    end
+
+    return data.equip[hero][slot]
+end
+
+--==================================================
+-- UNEQUIP GEAR
+--==================================================
+
+local function UnequipGear(hero, slot)
+    print("[UNEQUIP]", hero, slot)
+
+    local ok, result = InvokeRemote(
+        GearRemote,
+        "unequip",
+        hero,
+        slot
+    )
+
+    task.wait(CHECK_DELAY)
+
+    return ok and result ~= false
+end
+
+--==================================================
+-- EQUIP GEAR
+--==================================================
+
+local function EquipGear(hero, slot, gearId)
+    print("[EQUIP]", hero, slot, gearId)
+
+    local ok, result = InvokeRemote(
+        GearRemote,
+        "equip",
+        hero,
+        slot,
+        gearId
+    )
+
+    task.wait(CHECK_DELAY)
+
+    return ok and result ~= false
+end
+
+--==================================================
+-- CLEANUP INACTIVE HEROES
+-- RELEASE TARGET GEARS FROM INACTIVE HEROES
+--==================================================
+
+local function CleanupInactiveHeroes(data, teamSet)
+    if type(data.equip) ~= "table" then
+        return
+    end
+
+    print("\n========== CLEANUP INACTIVE ==========")
+
+    for hero, slots in pairs(data.equip) do
+        if not teamSet[hero] and type(slots) == "table" then
+            for slot, gearId in pairs(slots) do
+                local gearType = GetGearType(gearId, data)
+
+                if table.find(TARGET_GEARS, gearType) then
+                    print("[RELEASE INACTIVE]", hero, gearType)
+
+                    UnequipGear(hero, slot)
+                end
+            end
+        end
+    end
+end
+
+--==================================================
+-- REMOVE DUPLICATE TARGET GEARS
+-- KEEP ONLY ONE OF EACH TARGET TYPE PER HERO
+--==================================================
+
+local function CleanupDuplicates(data, team)
+    print("\n========== CLEANUP DUPLICATES ==========")
+
+    for _, hero in ipairs(team) do
+        local slots = data.equip and data.equip[hero]
 
         if type(slots) == "table" then
-
             local seen = {}
 
             for slot = 1, SLOT_COUNT do
+                local gearId = slots[slot]
 
-                local id = slots[slot]
+                if gearId then
+                    local gearType = GetGearType(gearId, data)
 
-                if ValidGear(data, id) then
+                    if table.find(TARGET_GEARS, gearType) then
+                        if seen[gearType] then
+                            print("[DUPLICATE]", hero, gearType)
 
-                    local gear = data.gear[id]
-
-                    if IsTarget(gear) then
-
-                        local release = false
-
-                        if not teamSet[hero] then
-                            release = true
-
-                        elseif seen[gear.t] then
-                            release = true
-
+                            UnequipGear(hero, slot)
                         else
-                            seen[gear.t] = true
-                        end
-
-                        if release then
-
-                            print(
-                                "[RELEASE]",
-                                hero,
-                                gear.t
-                            )
-
-                            Remote(
-                                "unequip",
-                                hero,
-                                slot
-                            )
-
-                            task.wait(DELAY)
+                            seen[gearType] = true
                         end
                     end
                 end
@@ -413,32 +439,39 @@ local function Cleanup(data, teamSet)
 end
 
 --==================================================
--- GET AVAILABLE GEAR ID
+-- FIND ALL EQUIPPED GEAR IDS
 --==================================================
 
-local function GetAvailableGear(data, target)
-
+local function GetUsedGearIds(data)
     local used = {}
 
-    for _, slots in pairs(data.equip or {}) do
+    if type(data.equip) ~= "table" then
+        return used
+    end
 
+    for _, slots in pairs(data.equip) do
         if type(slots) == "table" then
-
-            for slot = 1, SLOT_COUNT do
-
-                local id = slots[slot]
-
-                if ValidGear(data, id) then
-                    used[id] = true
+            for _, gearId in pairs(slots) do
+                if gearId then
+                    used[gearId] = true
                 end
             end
         end
     end
 
-    for gearId, gear in pairs(data.gear or {}) do
+    return used
+end
 
+--==================================================
+-- FIND AVAILABLE GEAR
+--==================================================
+
+local function FindAvailableGear(data, gearType)
+    local used = GetUsedGearIds(data)
+
+    for gearId, gear in pairs(data.gear or {}) do
         if type(gear) == "table"
-            and gear.t == target
+            and gear.t == gearType
             and not used[gearId] then
 
             return gearId
@@ -449,218 +482,133 @@ local function GetAvailableGear(data, target)
 end
 
 --==================================================
--- FIND SLOT
--- EMPTY SLOT FIRST
--- THEN WEAKEST NON-TARGET
+-- FIND EMPTY SLOT
 --==================================================
 
-local function FindSlot(data, hero)
+local function FindEmptySlot(data, hero)
+    local slots = data.equip and data.equip[hero]
 
-    local slots = data.equip[hero] or {}
-
-    -- EMPTY SLOT
     for slot = 1, SLOT_COUNT do
+        local gearId = slots and slots[slot]
 
-        local id = slots[slot]
-
-        if not ValidGear(data, id) then
-            return slot, nil
+        if gearId == nil or gearId == false or gearId == "" then
+            return slot
         end
     end
 
-    -- WEAKEST NON-TARGET
-    local weakestSlot
-    local weakestGear
-    local weakestId
+    return nil
+end
+
+--==================================================
+-- FIND WEAKEST NON-TARGET GEAR
+-- LOWEST RARITY FIRST, THEN LOWEST ATK
+--==================================================
+
+local function FindWeakestGearSlot(data, hero)
+    local slots = data.equip and data.equip[hero]
+
+    if type(slots) ~= "table" then
+        return nil
+    end
+
+    local weakestSlot = nil
+    local weakestRarity = math.huge
+    local weakestAttack = math.huge
 
     for slot = 1, SLOT_COUNT do
+        local gearId = slots[slot]
 
-        local id = slots[slot]
+        if gearId then
+            local gear = data.gear and data.gear[gearId]
 
-        if ValidGear(data, id) then
+            if type(gear) == "table"
+                and not table.find(TARGET_GEARS, gear.t) then
 
-            local gear = data.gear[id]
+                local rarity = GetRarity(gear)
+                local attack = GetAttack(gear)
 
-            if not IsTarget(gear) then
+                if rarity < weakestRarity
+                    or (rarity == weakestRarity and attack < weakestAttack) then
 
-                local weaker =
-                    not weakestGear
-                    or GetRarity(gear) < GetRarity(weakestGear)
-                    or (
-                        GetRarity(gear) == GetRarity(weakestGear)
-                        and GetATK(gear) < GetATK(weakestGear)
-                    )
-
-                if weaker then
                     weakestSlot = slot
-                    weakestGear = gear
-                    weakestId = id
+                    weakestRarity = rarity
+                    weakestAttack = attack
                 end
             end
         end
     end
 
-    return weakestSlot, weakestId
+    return weakestSlot
 end
 
 --==================================================
--- EQUIP TARGET
+-- EQUIP ONE TARGET GEAR TO HERO
 --==================================================
 
-local function EquipTarget(hero, target)
-
+local function EnsureHeroGear(hero, gearType)
     local data = GetData()
 
-    if not data
-        or type(data.gear) ~= "table"
-        or type(data.equip) ~= "table" then
-
-        return false
+    if not data then
+        return
     end
 
-    -- ALREADY EQUIPPED
-    if HasTarget(data, hero, target) then
+    local slots = data.equip and data.equip[hero]
 
-        print("[ALREADY EQUIPPED]", hero, target)
+    -- Already equipped?
+    if type(slots) == "table" then
+        for slot = 1, SLOT_COUNT do
+            local gearId = slots[slot]
 
-        return true
+            if gearId and GetGearType(gearId, data) == gearType then
+                print("[ALREADY EQUIPPED]", hero, gearType)
+                return
+            end
+        end
     end
 
-    -- FIND AVAILABLE COPY
-    local gearId = GetAvailableGear(data, target)
+    -- Find an unused copy
+    local gearId = FindAvailableGear(data, gearType)
 
     if not gearId then
-        warn("[NO AVAILABLE GEAR]", target)
-        return false
+        warn("[NO AVAILABLE GEAR]", gearType, hero)
+        return
     end
 
-    -- FIND SLOT
-    local slot, oldId = FindSlot(data, hero)
+    -- Prefer empty slot
+    local slot = FindEmptySlot(data, hero)
 
+    -- If full, replace weakest non-target gear
     if not slot then
-        warn("[NO REPLACEABLE SLOT]", hero)
-        return false
-    end
+        slot = FindWeakestGearSlot(data, hero)
 
-    -- UNEQUIP OLD GEAR
-    if oldId then
-
-        print("[REPLACE]", hero, oldId)
-
-        local success = Remote(
-            "unequip",
-            hero,
-            slot
-        )
-
-        if not success then
-            return false
-        end
-
-        task.wait(DELAY)
-    end
-
-    -- EQUIP TARGET
-    print("[EQUIP]", hero, target, gearId)
-
-    local success = Remote(
-        "equip",
-        hero,
-        slot,
-        gearId
-    )
-
-    if not success then
-        warn("[EQUIP FAILED]", hero, target)
-        return false
-    end
-
-    task.wait(DELAY)
-
-    -- VERIFY
-    local updated = GetData()
-
-    if updated
-        and HasTarget(updated, hero, target) then
-
-        print("[EQUIP SUCCESS]", hero, target)
-
-        return true
-    end
-
-    warn("[VERIFY FAILED]", hero, target)
-
-    return false
-end
-
---==================================================
--- AUTO CALCULATE AND BUY
---==================================================
-
-local function ProcessBuying(activeTeam)
-
-    for _, target in ipairs(TARGETS) do
-
-        local data = GetData()
-
-        if not data then
+        if not slot then
+            warn("[NO REPLACEABLE SLOT]", hero, gearType)
             return
         end
 
-        -- HEROES WITHOUT TARGET
-        local needed = GetRequiredGear(
-            data,
-            activeTeam,
-            target
-        )
+        print("[REPLACE WEAK GEAR]", hero, slot)
 
-        -- AVAILABLE INVENTORY
-        local available = CountAvailableGear(
-            data,
-            target
-        )
-
-        -- ACTUAL BUY QTY
-        local missing = math.max(
-            0,
-            needed - available
-        )
-
-        print("\n========== GEAR REQUIREMENT ==========")
-        print("[TARGET]", target)
-        print("[HERO NEED]", needed)
-        print("[INVENTORY AVAILABLE]", available)
-        print("[BUY QTY]", missing)
-
-        if missing > 0 then
-
-            BuyGear(target, missing)
-
-            task.wait(DELAY)
-        else
-
-            print("[NO BUY NEEDED]", target)
-
+        if not UnequipGear(hero, slot) then
+            warn("[UNEQUIP FAILED]", hero, slot)
+            return
         end
     end
+
+    EquipGear(hero, slot, gearId)
 end
 
 --==================================================
--- EQUIP ALL HEROES
+-- AUTO EQUIP ALL ACTIVE HEROES
 --==================================================
 
-local function ProcessEquipping(activeTeam)
+local function AutoEquip(team)
+    print("\n========== AUTO EQUIP ==========")
 
-    for _, hero in ipairs(activeTeam) do
+    for _, hero in ipairs(team) do
+        print("\n[HERO]", hero)
 
-        print("\n========== HERO ==========")
-        print("[HERO]", hero)
-
-        for _, target in ipairs(TARGETS) do
-
-            EquipTarget(hero, target)
-
-            task.wait(DELAY)
+        for _, gearType in ipairs(TARGET_GEARS) do
+            EnsureHeroGear(hero, gearType)
         end
     end
 end
@@ -670,69 +618,117 @@ end
 --==================================================
 
 local function RunCycle()
-
-    if busy then return end
+    if busy then
+        return
+    end
 
     busy = true
 
     local ok, err = pcall(function()
-
         local data = GetData()
 
-        if not data
-            or type(data.team) ~= "table"
-            or type(data.gear) ~= "table"
-            or type(data.equip) ~= "table" then
-
-            warn("[ERROR] Player data unavailable")
-
+        if not data then
+            warn("[ERROR] Cannot get player data")
             return
         end
 
-        local activeTeam, teamSet = GetActiveTeam(data)
-
-        if #activeTeam == 0 then
-            warn("[ERROR] Active team empty")
+        if type(data.exchange) ~= "table" then
+            warn("[ERROR] Exchange data unavailable")
             return
         end
 
-        print("\n====================================")
-        print("AUTO STAFF + MAW")
-        print("[ACTIVE TEAM]", #activeTeam)
-        print("====================================")
+        -- 1. AUTO CLAIM
+        print("\n========== AUTO CLAIM ==========")
 
-        -- STEP 1: CLEANUP
-        Cleanup(data, teamSet)
+        AutoClaim(data.exchange)
 
-        task.wait(DELAY)
+        task.wait(1)
 
-        -- STEP 2: BUY ONLY ACTUAL SHORTAGE
-        ProcessBuying(activeTeam)
+        -- Refresh after claim
+        data = GetData()
 
-        -- STEP 3: EQUIP
-        ProcessEquipping(activeTeam)
+        if not data then
+            return
+        end
 
-        -- STEP 4: FINAL VERIFY
+        -- 2. GET ACTIVE TEAM
+        local team, teamSet = GetActiveTeam(data)
+
+        if #team == 0 then
+            warn("[ERROR] Active team is empty")
+            return
+        end
+
+        print("\n========== ACTIVE TEAM ==========")
+
+        for _, hero in ipairs(team) do
+            print("[TEAM]", hero)
+        end
+
+        -- 3. RELEASE TARGET GEARS FROM INACTIVE HEROES
+        CleanupInactiveHeroes(data, teamSet)
+
+        task.wait(1)
+
+        data = GetData() or data
+
+        -- 4. CLEAN DUPLICATES
+        CleanupDuplicates(data, team)
+
+        task.wait(1)
+
+        data = GetData() or data
+
+        -- 5. BUY MISSING COPIES
+        AutoBuy(data, team)
+
+        task.wait(1)
+
+        -- 6. EQUIP
+        AutoEquip(team)
+
+        -- 7. FINAL STATUS
+        task.wait(1)
+
         data = GetData()
 
         if data then
-
             print("\n========== FINAL STATUS ==========")
 
-            for _, hero in ipairs(activeTeam) do
+            for _, gearType in ipairs(TARGET_GEARS) do
+                print(
+                    "[INVENTORY]",
+                    gearType,
+                    CountGear(data, gearType),
+                    "/",
+                    #team
+                )
+            end
 
-                for _, target in ipairs(TARGETS) do
+            for _, hero in ipairs(team) do
+                local slots = data.equip and data.equip[hero]
 
-                    local equipped = HasTarget(
-                        data,
-                        hero,
-                        target
-                    )
+                for _, gearType in ipairs(TARGET_GEARS) do
+                    local found = false
+
+                    if type(slots) == "table" then
+                        for slot = 1, SLOT_COUNT do
+                            local gearId = slots[slot]
+
+                            if gearId
+                                and GetGearType(gearId, data) == gearType then
+
+                                found = true
+                                break
+                            end
+                        end
+                    end
 
                     print(
+                        "[STATUS]",
                         hero,
-                        target,
-                        equipped and "OK" or "MISSING"
+                        gearType,
+                        found and "EQUIPPED" or "MISSING"
                     )
                 end
             end
@@ -747,17 +743,14 @@ local function RunCycle()
 end
 
 --==================================================
--- MAIN LOOP
+-- START LOOP
 --==================================================
 
 print("====================================")
-print("AUTO BUY + EQUIP STAFF & MAW V2")
-print("AUTO QTY: ENABLED")
+print(" AUTO CLAIM + BUY + EQUIP STARTED")
 print("====================================")
 
 while true do
-
     RunCycle()
-
     task.wait(LOOP_DELAY)
 end
