@@ -3,13 +3,13 @@
 -- AUTO CLAIM CLOSED EXCHANGE OFFERS
 --
 -- TARGET:
--- 1. eq_gl_staff
--- 2. eq_rd_maw
+--   eq_gl_staff
+--   eq_rd_maw
 --
--- PRICE SOURCE: ASK
--- EVERY ACTIVE HERO USES BOTH GEARS
--- AUTO SELL EXCESS GEARS
--- LOOP: 10 SECONDS
+-- PRICE: ASK
+-- MAX BUY QTY: 2
+-- MAX SELL PER CYCLE: 2 (ONE COPY ID PER REQUEST)
+-- CHECK ACTIVE EXCHANGE REQUESTS
 --==================================================
 
 local RS = game:GetService("ReplicatedStorage")
@@ -30,6 +30,9 @@ local GearRemote = Remotes.Gear
 local LOOP_DELAY = 10
 local CHECK_DELAY = 0.5
 local BUY_WAIT = 3
+
+local MAX_BUY_QTY = 2
+local MAX_SELL_PER_CYCLE = 2
 
 local SLOT_COUNT = Meta.GearSlots or 4
 
@@ -92,7 +95,42 @@ local function AutoClaim(exchange)
 end
 
 --==================================================
--- GET ACTIVE TEAM
+-- CHECK ACTIVE REQUEST
+--==================================================
+
+local function HasActiveRequest(data, gearType, side)
+    local exchange = data and data.exchange
+
+    if type(exchange) ~= "table"
+        or type(exchange.Offers) ~= "table" then
+        return false
+    end
+
+    local targetKey = "gear:" .. gearType
+
+    for slot, offer in pairs(exchange.Offers) do
+        if type(offer) == "table"
+            and offer.ItemKey == targetKey
+            and string.lower(tostring(offer.Side)) == side
+            and string.lower(tostring(offer.Status)) == "open" then
+
+            print(
+                "[ACTIVE REQUEST FOUND]",
+                "Slot:", slot,
+                "Item:", offer.ItemKey,
+                "Side:", offer.Side,
+                "OfferId:", offer.OfferId
+            )
+
+            return true
+        end
+    end
+
+    return false
+end
+
+--==================================================
+-- GET TEAM
 --==================================================
 
 local function GetTeam(data)
@@ -166,7 +204,7 @@ local function IsTargetGear(gearType)
 end
 
 --==================================================
--- COUNT INVENTORY
+-- COUNT GEAR
 --==================================================
 
 local function CountGear(data, gearType)
@@ -184,7 +222,7 @@ local function CountGear(data, gearType)
 end
 
 --==================================================
--- GET EQUIPPED MAP
+-- EQUIPPED MAP
 --==================================================
 
 local function GetEquippedMap(data)
@@ -267,61 +305,64 @@ local function BuyMissing(data, team)
     local required = #team
 
     for _, gearType in ipairs(TARGET_GEARS) do
+        data = GetData() or data
+
         local owned = CountGear(data, gearType)
         local missing = required - owned
 
         print(
-            "[GEAR CHECK]",
+            "[BUY CHECK]",
             gearType,
             "Owned:", owned,
             "Required:", required,
             "Missing:", math.max(0, missing)
         )
 
-        if missing > 0 then
-            local price = GetAskPrice(gearType)
-
-            if not price then
-                warn("[BUY SKIP] Ask price unavailable:", gearType)
-                continue
-            end
-
-            print(
-                "[BUY]",
-                gearType,
-                "Qty:",
-                missing,
-                "Price:",
-                price
-            )
-
-            local ok, result = pcall(function()
-                return Place:InvokeServer({
-                    ItemKey = "gear:" .. gearType,
-                    Side = "buy",
-                    Price = price,
-                    Qty = missing,
-                    MinGrade = 0,
-                    MinLevel = 0
-                })
-            end)
-
-            if not ok then
-                warn("[BUY ERROR]", gearType, result)
-            else
-                print("[BUY RESPONSE]", gearType, result)
-            end
-
-            task.wait(BUY_WAIT)
-            data = GetData() or data
+        if missing <= 0 then
+            continue
         end
+
+        -- Jangan buat request BUY duplikat
+        if HasActiveRequest(data, gearType, "buy") then
+            warn("[BUY SKIP] Existing BUY request:", gearType)
+            continue
+        end
+
+        local qty = math.min(missing, MAX_BUY_QTY)
+        local price = GetAskPrice(gearType)
+
+        if not price then
+            warn("[BUY STOP] Ask unavailable:", gearType)
+            continue
+        end
+
+        print("[BUY]", gearType, "Qty:", qty, "Price:", price)
+
+        local ok, result = pcall(function()
+            return Place:InvokeServer({
+                ItemKey = "gear:" .. gearType,
+                Side = "buy",
+                Price = price,
+                Qty = qty,
+                MinGrade = 0,
+                MinLevel = 0
+            })
+        end)
+
+        if not ok then
+            warn("[BUY ERROR]", gearType, result)
+        else
+            print("[BUY RESPONSE]", gearType, result)
+        end
+
+        task.wait(BUY_WAIT)
     end
 
-    return data
+    return GetData() or data
 end
 
 --==================================================
--- FIND WEAKEST GEAR SLOT
+-- FIND WEAKEST SLOT
 --==================================================
 
 local function FindWeakestSlot(data, hero)
@@ -366,7 +407,7 @@ local function FindWeakestSlot(data, hero)
 end
 
 --==================================================
--- RELEASE TARGET GEAR FROM INACTIVE HEROES
+-- RELEASE INACTIVE HERO TARGET GEARS
 --==================================================
 
 local function ReleaseInactiveGear(data, teamSet)
@@ -399,11 +440,11 @@ local function ReleaseInactiveGear(data, teamSet)
         end
     end
 
-    return data
+    return GetData() or data
 end
 
 --==================================================
--- EQUIP GEAR TO HERO
+-- EQUIP GEAR
 --==================================================
 
 local function EquipGear(data, hero, gearType)
@@ -415,7 +456,7 @@ local function EquipGear(data, hero, gearType)
         return false
     end
 
-    -- Sudah memakai gear target?
+    -- Sudah menggunakan gear target?
     for _, gearId in pairs(slots) do
         if GetGearType(data, gearId) == gearType then
             print("[ALREADY EQUIPPED]", hero, gearType)
@@ -423,7 +464,7 @@ local function EquipGear(data, hero, gearType)
         end
     end
 
-    -- Cari gear target yang belum digunakan
+    -- Cari gear target yang tidak digunakan
     local freeGears = GetFreeTargetGears(data, gearType)
     local gearId = freeGears[1]
 
@@ -432,7 +473,6 @@ local function EquipGear(data, hero, gearType)
         return false
     end
 
-    -- Cari slot kosong atau gear terlemah
     local slot = FindWeakestSlot(data, hero)
 
     if not slot then
@@ -459,6 +499,7 @@ local function EquipGear(data, hero, gearType)
         end
 
         task.wait(CHECK_DELAY)
+        data = GetData() or data
     end
 
     print("[EQUIP]", hero, gearType, gearId, "Slot:", slot)
@@ -513,7 +554,7 @@ local function EquipAll(data, team)
 end
 
 --==================================================
--- VERIFY ALL HEROES EQUIPPED
+-- VERIFY ALL ACTIVE HEROES
 --==================================================
 
 local function VerifyAllEquipped(data, team)
@@ -522,7 +563,7 @@ local function VerifyAllEquipped(data, team)
             and data.equip[hero]
 
         if type(slots) ~= "table" then
-            warn("[VERIFY FAILED] Missing equip data:", hero)
+            warn("[VERIFY FAILED] Missing equip:", hero)
             return false
         end
 
@@ -547,28 +588,41 @@ local function VerifyAllEquipped(data, team)
 end
 
 --==================================================
--- AUTO SELL EXCESS GEARS
+-- AUTO SELL EXCESS
 --==================================================
 
 local function SellExcessGear(data, team)
-    -- Jangan jual jika belum semua hero lengkap
     if not VerifyAllEquipped(data, team) then
-        warn("[SELL BLOCKED] Not all heroes have Staff + Maw")
+        warn("[SELL BLOCKED] Team not fully equipped")
         return
     end
 
-    local equipped = GetEquippedMap(data)
+    local soldThisCycle = 0
 
     for _, gearType in ipairs(TARGET_GEARS) do
+        if soldThisCycle >= MAX_SELL_PER_CYCLE then
+            break
+        end
+
         data = GetData() or data
-        equipped = GetEquippedMap(data)
+
+        if not VerifyAllEquipped(data, team) then
+            warn("[SELL STOPPED] Team equipment changed")
+            return
+        end
+
+        -- Jangan buat SELL duplikat
+        if HasActiveRequest(data, gearType, "sell") then
+            warn("[SELL SKIP] Existing SELL request:", gearType)
+            continue
+        end
 
         local required = #team
         local owned = CountGear(data, gearType)
         local excess = owned - required
 
         print(
-            "[EXCESS CHECK]",
+            "[SELL CHECK]",
             gearType,
             "Owned:", owned,
             "Required:", required,
@@ -579,6 +633,7 @@ local function SellExcessGear(data, team)
             continue
         end
 
+        local equipped = GetEquippedMap(data)
         local candidates = {}
 
         for gearId, gear in pairs(data.gear or {}) do
@@ -590,18 +645,30 @@ local function SellExcessGear(data, team)
             end
         end
 
-        local sellCount = math.min(excess, #candidates)
+        for _, gearId in ipairs(candidates) do
+            if soldThisCycle >= MAX_SELL_PER_CYCLE then
+                break
+            end
 
-        for i = 1, sellCount do
             data = GetData() or data
 
-            -- Verifikasi ulang sebelum setiap penjualan
             if not VerifyAllEquipped(data, team) then
                 warn("[SELL STOPPED] Equipment changed")
                 return
             end
 
-            local gearId = candidates[i]
+            -- Periksa lagi request aktif setelah refresh
+            if HasActiveRequest(data, gearType, "sell") then
+                warn("[SELL SKIP] SELL request now active:", gearType)
+                break
+            end
+
+            local currentExcess = CountGear(data, gearType) - required
+
+            if currentExcess <= 0 then
+                break
+            end
+
             local currentGear = GetGear(data, gearId)
             equipped = GetEquippedMap(data)
 
@@ -609,25 +676,18 @@ local function SellExcessGear(data, team)
                 or currentGear.t ~= gearType
                 or equipped[gearId] then
 
-                warn("[SELL SKIP] Gear unavailable or equipped:", gearId)
+                warn("[SELL SKIP] Gear unavailable/equipped:", gearId)
                 continue
-            end
-
-            -- Hitung ulang kelebihan setelah refresh
-            local currentExcess = CountGear(data, gearType) - #team
-
-            if currentExcess <= 0 then
-                break
             end
 
             local price = GetAskPrice(gearType)
 
             if not price then
-                warn("[SELL SKIP] Ask price unavailable:", gearType)
+                warn("[SELL STOP] Ask unavailable:", gearType)
                 break
             end
 
-            print("[SELL EXCESS]", gearType, gearId, "Price:", price)
+            print("[SELL]", gearType, gearId, "Price:", price)
 
             local ok, result = pcall(function()
                 return Place:InvokeServer({
@@ -640,9 +700,17 @@ local function SellExcessGear(data, team)
             end)
 
             if ok and result == true then
-                print("[SELL SUCCESS]", gearType, gearId)
+                soldThisCycle += 1
+                print(
+                    "[SELL SUCCESS]",
+                    gearType,
+                    gearId,
+                    "Total this cycle:",
+                    soldThisCycle
+                )
             else
                 warn("[SELL FAILED]", gearType, gearId, result)
+                break
             end
 
             task.wait(1)
@@ -669,7 +737,7 @@ local function RunCycle()
             return
         end
 
-        -- AUTO CLAIM
+        -- 1. AUTO CLAIM
         if type(data.exchange) == "table" then
             AutoClaim(data.exchange)
         end
@@ -685,30 +753,30 @@ local function RunCycle()
         local team = GetTeam(data)
 
         if #team == 0 then
-            warn("[ERROR] Active team is empty")
+            warn("[ERROR] Active team empty")
             return
         end
 
         print("\n========== AUTO MARKET ==========")
-        print("[ACTIVE TEAM]", table.concat(team, ", "))
+        print("[TEAM]", table.concat(team, ", "))
 
-        -- BUY MISSING
+        -- 2. BUY MISSING
         data = BuyMissing(data, team)
 
         task.wait(1)
 
-        -- REFRESH DATA
+        -- 3. REFRESH
         data = GetData() or data
 
-        -- EQUIP ALL
+        -- 4. EQUIP ALL
         data = EquipAll(data, team)
 
         task.wait(1)
 
-        -- REFRESH BEFORE SELL
+        -- 5. REFRESH
         data = GetData() or data
 
-        -- SELL EXCESS
+        -- 6. SELL EXCESS
         SellExcessGear(data, team)
 
         print("[CYCLE COMPLETE]")
@@ -727,6 +795,8 @@ end
 
 print("========== AUTO BUY + EQUIP + SELL STARTED ==========")
 print("[PRICE SOURCE] ASK")
+print("[MAX BUY QTY]", MAX_BUY_QTY)
+print("[MAX SELL PER CYCLE]", MAX_SELL_PER_CYCLE)
 print("[TARGET]", table.concat(TARGET_GEARS, ", "))
 
 while true do
