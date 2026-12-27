@@ -4,11 +4,11 @@
 -- MAX BACKPACK: 20
 -- AUTO EQUIP PET HIGHEST ATK
 -- SELL PRIORITY:
--- 1. PET NAME: pet_duck (k)
--- 2. PET WITHOUT ATK (s.atk)
--- 3. LOWEST ATK
+-- 1. PET_DUCK (k)
+-- 2. PET_MONKEY (k)
+-- 3. PET WITHOUT ATK (s.atk)
+-- 4. LOWEST ATK
 --
--- AUTO EQUIP HIGHEST ATK
 -- LOOP: 60 SECONDS
 --==================================================
 
@@ -57,10 +57,18 @@ local function FindLowestPet(petBag)
         end
     end
 
+    -- PRIORITY 2: PET_MONKEY
+    for petId, petData in pairs(petBag) do
+        if type(petData) == "table"
+        and petData.k == "pet_monkey" then
+            return petId, nil, "PET_MONKEY"
+        end
+    end
+
     local lowestId = nil
     local lowestAtk = math.huge
 
-    -- PRIORITY 2: PET WITHOUT ATK
+    -- PRIORITY 3: PET WITHOUT ATK
     for petId, petData in pairs(petBag) do
 
         local atk = nil
@@ -74,7 +82,7 @@ local function FindLowestPet(petBag)
             return petId, nil, "NO ATK"
         end
 
-        -- PRIORITY 3: LOWEST ATK
+        -- PRIORITY 4: LOWEST ATK
         if atk < lowestAtk then
             lowestAtk = atk
             lowestId = petId
