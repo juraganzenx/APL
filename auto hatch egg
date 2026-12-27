@@ -28,11 +28,11 @@ while true do
         end
 
         -- BEAST HATCH
-        if beastEggs >= 2 then
+        if beastEggs >= 1 then
             print("[BEAST] Hatch 2 | Eggs:", beastEggs)
 
             local success, result = pcall(function()
-                return Event:InvokeServer("beast", 2, nil)
+                return Event:InvokeServer("beast", 1, nil)
             end)
 
             print("[BEAST] Result:", success, result)
