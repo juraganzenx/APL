@@ -21,7 +21,7 @@ while true do
             print("[PET] Hatch 10 | Eggs:", petEggs)
 
             local success, result = pcall(function()
-                return Event:InvokeServer("hatch", 10, nil)
+                return Event:InvokeServer("hatchhhhhhhh", 10, nil) --harusnya HATCH
             end)
 
             print("[PET] Result:", success, result)
